@@ -1,6 +1,12 @@
-use ark_ff::PrimeField;
+use ark_ff::{Field, PrimeField};
 
 pub trait Ntt {
     fn mul<F: PrimeField>(lhs: &[F], rhs: &[F]) -> Vec<F>;
     fn fwd<F: PrimeField>(poly: &[F]) -> Vec<F>;
+    fn inv<F: PrimeField>(poly: &[F]) -> Vec<F>;
+    fn fwd_over_extension_field<F: Field>(poly: &[F]) -> Vec<F>;
+    fn inv_over_extension_field<F: Field>(poly: &[F]) -> Vec<F>;
+    // TODO: remove this
+    fn fwd_over_field<F: Field>(poly: &[F]) -> Vec<F>;
+    fn inv_over_field<F: Field>(poly: &[F]) -> Vec<F>;
 }

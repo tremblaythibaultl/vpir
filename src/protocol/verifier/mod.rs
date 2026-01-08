@@ -3,8 +3,11 @@ use std::marker::PhantomData;
 use crate::{
     arith::{cyclotomic_ring::CyclotomicRing, linalg::Matrix},
     protocol::{
-        Proof, pcs::whir::Whir, sumcheck::multilinear::MultilinearPolynomial,
-        transcript::Blake3Transcript, utils::build_eq_poly,
+        Proof,
+        pcs::whir::Whir,
+        sumcheck::multilinear::MultilinearPolynomial,
+        transcript::Blake3Transcript,
+        utils::{build_eq_poly, tensor},
     },
     rand::get_rng,
     rlwe::RLWE,
@@ -24,13 +27,10 @@ where
         m: &Matrix<F::BasePrimeField>,
     ) -> (
         Matrix<CyclotomicRing<D, F::BasePrimeField>>,
-        usize,
         Blake3Transcript<F>,
     ) {
         // interpret each row as a ring elements and rearrange columns
         let m_rq = m.lift_to_rq::<D>();
-
-        let num_vars = m_rq.mle_evals_num_vars();
 
         let mut transcript = Blake3Transcript::<F>::new();
 
@@ -38,171 +38,223 @@ where
             transcript.absorb(&F::from_base_prime_field(*elem))
         }
 
-        (m_rq, num_vars, transcript)
+        (m_rq, transcript)
     }
 
     pub fn verify(
         m_rq: &Matrix<CyclotomicRing<D, F::BasePrimeField>>,
-        z1_num_vars: usize,
         transcript: &mut Blake3Transcript<F>,
-        x: &Vec<RLWE<CyclotomicRing<D, F::BasePrimeField>>>,
+        c: &Vec<RLWE<CyclotomicRing<D, F::BasePrimeField>>>,
         proof: &Proof<D, F>,
     ) -> Result<Vec<F>, ()> {
-        let mut x_bytes_to_absorb = vec![];
-        for ct in x.iter() {
+        let mut c_bytes_to_absorb = vec![];
+        for ct in c.iter() {
             // consider body only (compressed ciphertext)
             let el = ct.get_ring_element(1).unwrap();
-            el.serialize(&mut x_bytes_to_absorb).unwrap();
+            el.serialize(&mut c_bytes_to_absorb).unwrap();
         }
+        transcript.absorb_bytes_par(&c_bytes_to_absorb);
 
-        transcript.absorb_bytes_par(&x_bytes_to_absorb);
+        let mut c_prime_bytes_to_absorb = vec![];
+        for ct in proof.c_prime.iter() {
+            // only consider body for now
+            let el = ct.get_ring_element(1).unwrap();
+            el.serialize(&mut c_prime_bytes_to_absorb).unwrap();
+        }
+        transcript.absorb_bytes_par(&c_prime_bytes_to_absorb);
 
-        let mut beta = transcript.squeeze(1);
-        beta.push(beta[0] * beta[0]);
+        let rho_1 = transcript.squeeze((D * m_rq.height()).ilog2() as usize);
 
-        // assumes RLWE rank is 1
-        let y_batched = proof
-            .y
+        // println!("rho_1: {:?}", rho_1);
+
+        let sc1_num_vars = (D * m_rq.width()).ilog2() as usize; // first sumcheck has log n + log D free variables
+
+        let (sc1_original_claim, sc1_final_claim, sc1_challenges) = proof
+            .sc1_proof
+            .verify(sc1_num_vars, 2, transcript)
+            .map_err(|_| ())?;
+
+        // println!(
+        //     "sc1_original_claim: {:?},\nsc1_final_claim: {:?}",
+        //     sc1_original_claim, sc1_final_claim,
+        // );
+
+        // compute c_prime(rho_1)
+        let tensor_rho_1 = tensor(&rho_1);
+
+        // println!("tensor_rho_1: {:?}", tensor_rho_1);
+
+        // println!("Evaluating c_prime at rho_1...");
+        // println!("c_prime: {:?}", proof.c_prime);
+        let c_prime_eval = proof
+            .c_prime
             .iter()
-            .map(|ct| {
-                ct.get_ring_element(0)
+            .enumerate()
+            .map(|(i, ct)| {
+                ct.get_ring_element(1)
                     .unwrap()
                     .coeffs
                     .iter()
-                    .zip(ct.get_ring_element(1).unwrap().coeffs.iter())
-                    .map(|(c0, c1)| {
-                        beta[0].mul_by_base_prime_field(&c0) + beta[1].mul_by_base_prime_field(&c1)
-                    })
-                    .collect::<Vec<F>>()
-            })
-            .flatten()
-            .collect::<Vec<F>>();
-
-        let mut y_bytes_to_absorb = vec![];
-        for y_batched_i in y_batched.iter() {
-            y_batched_i
-                .serialize_uncompressed(&mut y_bytes_to_absorb)
-                .unwrap();
-        }
-
-        transcript.absorb_bytes_par(&y_bytes_to_absorb);
-        transcript.absorb_bytes(&proof.r0_commitment);
-        transcript.absorb_bytes(&proof.r1_commitment);
-
-        let m = m_rq.height().ilog2() as usize;
-        let mut challenges = transcript.squeeze(m + 1);
-        let alpha = challenges.pop().unwrap();
-        let vec_tau = challenges;
-
-        // compute unpadded MLEs
-        let unpadded_z1_mles = compute_z1_mles(&m_rq, x, z1_num_vars, &beta, &alpha, &vec_tau);
-
-        let powers_of_alpha = unpadded_z1_mles[2].evals();
-
-        let (z1_original_claim, z1_final_claim, z1_challenges) = proof
-            .z1_sumcheck_proof
-            .verify(z1_num_vars, 4, transcript)
-            .unwrap();
-
-        let eq_eval = evaluate_at_challenges(&unpadded_z1_mles[0], &z1_challenges[0..m]);
-
-        let x_alpha_eval = evaluate_at_challenges(
-            &unpadded_z1_mles[1],
-            &z1_challenges[m_rq.height().ilog2() as usize
-                ..m_rq.height().ilog2() as usize + m_rq.width().ilog2() as usize]
-                .to_vec(),
-        );
-
-        let z1_ell_eval = evaluate_at_challenges(
-            &unpadded_z1_mles[2],
-            &z1_challenges[m_rq.height().ilog2() as usize + m_rq.width().ilog2() as usize..],
-        );
-
-        let mut rng = get_rng();
-
-        let whir = Whir::<F>::new(z1_num_vars, &mut rng);
-        whir.verify(
-            &proof.m_mle_proof.as_ref().expect("PCS not implemented"),
-            &z1_challenges,
-        )
-        .expect("m_mle proof does not verify");
-        let m_eval = proof.m_mle_proof.as_ref().unwrap().claim;
-
-        let z1_eval_at_random_point = eq_eval * m_eval * x_alpha_eval * z1_ell_eval;
-
-        if z1_eval_at_random_point != z1_final_claim {
-            return Err(());
-        }
-
-        // z_3 verification
-        let z3_num_vars = z1_num_vars - m_rq.width().ilog2() as usize;
-
-        let (z3_original_claim, z3_final_claim, z3_challenges) = proof
-            .z3_sumcheck_proof
-            .verify(z3_num_vars, 3, transcript)
-            .unwrap();
-
-        let z3_ell_eval = evaluate_at_challenges(
-            &unpadded_z1_mles[2],
-            &z3_challenges[m_rq.height().ilog2() as usize..].to_vec(),
-        );
-
-        let r0_eval = proof.r0_mle_proof.as_ref().unwrap().claim;
-        let r1_eval = proof.r1_mle_proof.as_ref().unwrap().claim;
-
-        let whir = Whir::<F>::new(z3_num_vars, &mut rng);
-        whir.verify(&proof.r0_mle_proof.as_ref().unwrap(), &z3_challenges)
-            .expect("r0_mle proof does not verify");
-        whir.verify(&proof.r1_mle_proof.as_ref().unwrap(), &z3_challenges)
-            .expect("r1_mle proof does not verify");
-
-        // eq_tau eval
-        let eq_eval = evaluate_at_challenges(&unpadded_z1_mles[0], &z3_challenges[0..m]);
-
-        let r_eval = beta[0].mul(&r0_eval) + beta[1].mul(&r1_eval);
-
-        let z3_eval_at_random_point = eq_eval * r_eval * z3_ell_eval;
-
-        if z3_eval_at_random_point != z3_final_claim {
-            return Err(());
-        }
-
-        // z_2
-        let z2_num_vars = m_rq.height().ilog2() as usize;
-
-        let alpha_n_plus_one = (alpha * powers_of_alpha[D - 1]) + F::ONE;
-        let alpha_factor = alpha_n_plus_one;
-
-        let mut eq_tau_mle_evals = Vec::<F>::with_capacity(1 << z2_num_vars);
-        build_eq_poly(&vec_tau[0..z2_num_vars], &mut eq_tau_mle_evals);
-
-        let y_alpha_mle_evals = y_batched
-            .chunks(D)
-            .map(|chunk| {
-                chunk
-                    .iter()
-                    .zip(powers_of_alpha.iter())
-                    .map(|(c, a)| c.mul(a))
+                    .zip(&tensor_rho_1[D * i..D * (i + 1)])
+                    .map(|(c, r)| r.mul_by_base_prime_field(c))
                     .sum::<F>()
             })
-            .collect::<Vec<F>>();
-
-        let z_2 = y_alpha_mle_evals
-            .iter()
-            .zip(eq_tau_mle_evals.iter())
-            .map(|(a, b)| *a * *b)
             .sum::<F>();
 
-        assert_eq!(
-            z1_original_claim - z_2 - (alpha_factor * z3_original_claim),
-            F::ZERO
-        );
+        // println!("c_prime_eval at rho_1: {:?}", c_prime_eval);
 
-        Ok(vec![
-            z1_original_claim,
-            z_2,
-            alpha_factor * z3_original_claim,
-        ])
+        if c_prime_eval != sc1_original_claim {
+            return Err(());
+        }
+
+        Ok(vec![sc1_original_claim, sc1_final_claim])
+
+        // let mut beta = transcript.squeeze(1);
+        // beta.push(beta[0] * beta[0]);
+
+        // // assumes RLWE rank is 1
+        // let y_batched = proof
+        //     .c_prime
+        //     .iter()
+        //     .map(|ct| {
+        //         ct.get_ring_element(0)
+        //             .unwrap()
+        //             .coeffs
+        //             .iter()
+        //             .zip(ct.get_ring_element(1).unwrap().coeffs.iter())
+        //             .map(|(c0, c1)| {
+        //                 beta[0].mul_by_base_prime_field(&c0) + beta[1].mul_by_base_prime_field(&c1)
+        //             })
+        //             .collect::<Vec<F>>()
+        //     })
+        //     .flatten()
+        //     .collect::<Vec<F>>();
+
+        // let mut y_bytes_to_absorb = vec![];
+        // for y_batched_i in y_batched.iter() {
+        //     y_batched_i
+        //         .serialize_uncompressed(&mut y_bytes_to_absorb)
+        //         .unwrap();
+        // }
+
+        // transcript.absorb_bytes_par(&y_bytes_to_absorb);
+        // transcript.absorb_bytes(&proof.r0_commitment);
+        // transcript.absorb_bytes(&proof.r1_commitment);
+
+        // let m = m_rq.height().ilog2() as usize;
+        // let mut challenges = transcript.squeeze(m + 1);
+        // let alpha = challenges.pop().unwrap();
+        // let vec_tau = challenges;
+
+        // // compute unpadded MLEs
+        // let unpadded_z1_mles = compute_z1_mles(&m_rq, x, z1_num_vars, &beta, &alpha, &vec_tau);
+
+        // let powers_of_alpha = unpadded_z1_mles[2].evals();
+
+        // let (z1_original_claim, z1_final_claim, z1_challenges) = proof
+        //     .z1_sumcheck_proof
+        //     .verify(z1_num_vars, 4, transcript)
+        //     .unwrap();
+
+        // let eq_eval = evaluate_at_challenges(&unpadded_z1_mles[0], &z1_challenges[0..m]);
+
+        // let x_alpha_eval = evaluate_at_challenges(
+        //     &unpadded_z1_mles[1],
+        //     &z1_challenges[m_rq.height().ilog2() as usize
+        //         ..m_rq.height().ilog2() as usize + m_rq.width().ilog2() as usize]
+        //         .to_vec(),
+        // );
+
+        // let z1_ell_eval = evaluate_at_challenges(
+        //     &unpadded_z1_mles[2],
+        //     &z1_challenges[m_rq.height().ilog2() as usize + m_rq.width().ilog2() as usize..],
+        // );
+
+        // let mut rng = get_rng();
+
+        // let whir = Whir::<F>::new(z1_num_vars, &mut rng);
+        // whir.verify(
+        //     &proof.m_mle_proof.as_ref().expect("PCS not implemented"),
+        //     &z1_challenges,
+        // )
+        // .expect("m_mle proof does not verify");
+        // let m_eval = proof.m_mle_proof.as_ref().unwrap().claim;
+
+        // let z1_eval_at_random_point = eq_eval * m_eval * x_alpha_eval * z1_ell_eval;
+
+        // if z1_eval_at_random_point != z1_final_claim {
+        //     return Err(());
+        // }
+
+        // // z_3 verification
+        // let z3_num_vars = z1_num_vars - m_rq.width().ilog2() as usize;
+
+        // let (z3_original_claim, z3_final_claim, z3_challenges) = proof
+        //     .z3_sumcheck_proof
+        //     .verify(z3_num_vars, 3, transcript)
+        //     .unwrap();
+
+        // let z3_ell_eval = evaluate_at_challenges(
+        //     &unpadded_z1_mles[2],
+        //     &z3_challenges[m_rq.height().ilog2() as usize..].to_vec(),
+        // );
+
+        // let r0_eval = proof.r0_mle_proof.as_ref().unwrap().claim;
+        // let r1_eval = proof.r1_mle_proof.as_ref().unwrap().claim;
+
+        // let whir = Whir::<F>::new(z3_num_vars, &mut rng);
+        // whir.verify(&proof.r0_mle_proof.as_ref().unwrap(), &z3_challenges)
+        //     .expect("r0_mle proof does not verify");
+        // whir.verify(&proof.r1_mle_proof.as_ref().unwrap(), &z3_challenges)
+        //     .expect("r1_mle proof does not verify");
+
+        // // eq_tau eval
+        // let eq_eval = evaluate_at_challenges(&unpadded_z1_mles[0], &z3_challenges[0..m]);
+
+        // let r_eval = beta[0].mul(&r0_eval) + beta[1].mul(&r1_eval);
+
+        // let z3_eval_at_random_point = eq_eval * r_eval * z3_ell_eval;
+
+        // if z3_eval_at_random_point != z3_final_claim {
+        //     return Err(());
+        // }
+
+        // // z_2
+        // let z2_num_vars = m_rq.height().ilog2() as usize;
+
+        // let alpha_n_plus_one = (alpha * powers_of_alpha[D - 1]) + F::ONE;
+        // let alpha_factor = alpha_n_plus_one;
+
+        // let mut eq_tau_mle_evals = Vec::<F>::with_capacity(1 << z2_num_vars);
+        // build_eq_poly(&vec_tau[0..z2_num_vars], &mut eq_tau_mle_evals);
+
+        // let y_alpha_mle_evals = y_batched
+        //     .chunks(D)
+        //     .map(|chunk| {
+        //         chunk
+        //             .iter()
+        //             .zip(powers_of_alpha.iter())
+        //             .map(|(c, a)| c.mul(a))
+        //             .sum::<F>()
+        //     })
+        //     .collect::<Vec<F>>();
+
+        // let z_2 = y_alpha_mle_evals
+        //     .iter()
+        //     .zip(eq_tau_mle_evals.iter())
+        //     .map(|(a, b)| *a * *b)
+        //     .sum::<F>();
+
+        // assert_eq!(
+        //     z1_original_claim - z_2 - (alpha_factor * z3_original_claim),
+        //     F::ZERO
+        // );
+
+        // Ok(vec![
+        //     z1_original_claim,
+        //     z_2,
+        //     alpha_factor * z3_original_claim,
+        // ])
     }
 }
 

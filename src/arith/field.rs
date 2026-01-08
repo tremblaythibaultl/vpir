@@ -27,3 +27,19 @@ impl Fp2Config for F2Config64 {
 }
 
 pub type Field64_2 = Fp2<F2Config64>;
+
+pub struct F2Config7;
+impl Fp2Config for F2Config7 {
+    type Fp = Field7;
+
+    const NONRESIDUE: Self::Fp = MontFp!("7");
+
+    const FROBENIUS_COEFF_FP2_C1: &'static [Self::Fp] = &[
+        // Fq(7)**(((q^0) - 1) / 2)
+        MontFp!("1"),
+        // Fq(7)**(((q^1) - 1) / 2)
+        MontFp!("90"),
+    ];
+}
+
+pub type Field7_2 = Fp2<F2Config7>;

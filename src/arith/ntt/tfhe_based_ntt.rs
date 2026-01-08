@@ -1,12 +1,18 @@
 use std::{
     collections::{HashMap, hash_map::Entry},
+    ptr,
     sync::{Arc, OnceLock, RwLock},
 };
 
-use ark_ff::PrimeField;
+use ark_ff::{Field, PrimeField};
 use tfhe_ntt::prime64::Plan;
+use whir::poly_utils::coeffs;
 
-use crate::arith::ntt::ntt::Ntt;
+use crate::arith::{
+    cyclotomic_ring::CyclotomicRing,
+    field::{Field7, Field7_2},
+    ntt::ntt::Ntt,
+};
 
 // Inspired by https://github.com/zama-ai/tfhe-rs/blob/5fa8cc8563cfd87fba4ad1a0421df648c7cfeb82/tfhe/src/core_crypto/commons/math/ntt/ntt64.rs
 // Key is (D, modulus).
@@ -89,10 +95,173 @@ impl Ntt for TfheBasedNtt {
             .map(|c| c.into_bigint().as_ref()[0])
             .collect::<Vec<_>>();
         plan.fwd(&mut poly_u64);
+
+        let mut reordered = vec![0u64; polynomial_size];
+        for i in 0..polynomial_size {
+            reordered[i.reverse_bits() as usize
+                >> (usize::BITS as usize - polynomial_size.ilog2() as usize)] = poly_u64[i];
+        }
+
+        let (first, second) = reordered.split_at_mut(polynomial_size / 2);
+
+        let p1: *mut [u64] = first;
+        let p2: *mut [u64] = second;
+        unsafe {
+            let p1_fixed = p1 as *mut [u64; 8];
+            let p2_fixed = p2 as *mut [u64; 8];
+            ptr::swap(p1_fixed, p2_fixed);
+        }
+
+        reordered.reverse();
+
         let mut res = vec![F::ZERO; polynomial_size];
-        for (i, coeff) in poly_u64.iter().enumerate() {
+        for (i, coeff) in reordered.iter().enumerate() {
             res[i] = F::from(*coeff);
         }
         res
+    }
+
+    fn inv<F: PrimeField>(crt: &[F]) -> Vec<F> {
+        let polynomial_size = crt.len();
+        let plan = Self::ntt_plan_64::<F>(polynomial_size);
+
+        let mut poly_u64 = crt
+            .iter()
+            .map(|c| c.into_bigint().as_ref()[0])
+            .collect::<Vec<u64>>();
+
+        poly_u64.reverse();
+
+        let (first, second) = poly_u64.split_at_mut(polynomial_size / 2);
+
+        let p1: *mut [u64] = first;
+        let p2: *mut [u64] = second;
+        unsafe {
+            let p1_fixed = p1 as *mut [u64; 8];
+            let p2_fixed = p2 as *mut [u64; 8];
+            ptr::swap(p1_fixed, p2_fixed);
+        }
+
+        let mut reordered = vec![0u64; polynomial_size];
+
+        for i in 0..polynomial_size {
+            reordered[i.reverse_bits() as usize
+                >> (usize::BITS as usize - polynomial_size.ilog2() as usize)] = poly_u64[i];
+        }
+        plan.inv(&mut reordered);
+
+        let res = reordered
+            .iter()
+            // tfhe-ntt inverse returns the ntt without normalization, so we need to multiply by D^-1
+            .map(|&c| F::from(c) * F::from(crt.len() as u64).inverse().unwrap())
+            .collect::<Vec<F>>();
+
+        res
+    }
+
+    fn fwd_over_field<F: Field>(crt: &[F]) -> Vec<F> {
+        assert_eq!(
+            F::extension_degree(),
+            1,
+            "NTT fwd only implemented for degree 1 extensions."
+        );
+
+        let polynomial_size = crt.len();
+        let mut poly_bpf = Vec::<F::BasePrimeField>::with_capacity(polynomial_size);
+        for c in crt.iter() {
+            let bpf_elts = c
+                .to_base_prime_field_elements()
+                .collect::<Vec<F::BasePrimeField>>();
+            poly_bpf.push(bpf_elts[0]);
+        }
+        let poly_bpf_fwd = Self::fwd(&mut poly_bpf);
+        let res_over_f = poly_bpf_fwd
+            .iter()
+            .map(|&c| F::from_base_prime_field_elems([c]).unwrap())
+            .collect::<Vec<F>>();
+
+        res_over_f
+    }
+
+    fn inv_over_field<F: Field>(crt: &[F]) -> Vec<F> {
+        assert_eq!(
+            F::extension_degree(),
+            1,
+            "NTT inverse only implemented for degree 1 extensions."
+        );
+
+        let polynomial_size = crt.len();
+        let mut poly_bpf = Vec::<F::BasePrimeField>::with_capacity(polynomial_size);
+        for c in crt.iter() {
+            let bpf_elts = c
+                .to_base_prime_field_elements()
+                .collect::<Vec<F::BasePrimeField>>();
+            poly_bpf.push(bpf_elts[0]);
+        }
+        let poly_bpf_inv = Self::inv(&mut poly_bpf);
+        let res_over_f = poly_bpf_inv
+            .iter()
+            .map(|&c| F::from_base_prime_field_elems([c]).unwrap())
+            .collect::<Vec<F>>();
+
+        res_over_f
+    }
+
+    fn fwd_over_extension_field<F: Field>(poly: &[F]) -> Vec<F> {
+        assert_eq!(
+            F::extension_degree(),
+            2,
+            "NTT forward only implemented for quadratic extensions."
+        );
+        // assumes the ring fully splits over Fp, i.e. all roots of unity are in the base prime field.
+
+        let polynomial_size = poly.len();
+        let mut poly_bpf_1 = Vec::<F::BasePrimeField>::with_capacity(polynomial_size);
+        let mut poly_bpf_2 = Vec::<F::BasePrimeField>::with_capacity(polynomial_size);
+        for c in poly.iter() {
+            let bpf_elts = c
+                .to_base_prime_field_elements()
+                .collect::<Vec<F::BasePrimeField>>();
+            poly_bpf_1.push(bpf_elts[0]);
+            poly_bpf_2.push(bpf_elts[1]);
+        }
+        let poly_bpf_1_fwd = Self::fwd(&mut poly_bpf_1);
+        let poly_bpf_2_fwd = Self::fwd(&mut poly_bpf_2);
+        let res_over_f = poly_bpf_1_fwd
+            .iter()
+            .zip(poly_bpf_2_fwd.iter())
+            .map(|(&c1, &c2)| F::from_base_prime_field_elems([c1, c2]).unwrap())
+            .collect::<Vec<F>>();
+
+        res_over_f
+    }
+
+    fn inv_over_extension_field<F: Field>(crt: &[F]) -> Vec<F> {
+        assert_eq!(
+            F::extension_degree(),
+            2,
+            "NTT inverse only implemented for quadratic extensions."
+        );
+        // assumes the ring fully splits over Fp, i.e. all roots of unity are in the base prime field.
+
+        let polynomial_size = crt.len();
+        let mut poly_bpf_1 = Vec::<F::BasePrimeField>::with_capacity(polynomial_size);
+        let mut poly_bpf_2 = Vec::<F::BasePrimeField>::with_capacity(polynomial_size);
+        for c in crt.iter() {
+            let bpf_elts = c
+                .to_base_prime_field_elements()
+                .collect::<Vec<F::BasePrimeField>>();
+            poly_bpf_1.push(bpf_elts[0]);
+            poly_bpf_2.push(bpf_elts[1]);
+        }
+        let poly_bpf_1_inv = Self::inv(&mut poly_bpf_1);
+        let poly_bpf_2_inv = Self::inv(&mut poly_bpf_2);
+        let res_over_f = poly_bpf_1_inv
+            .iter()
+            .zip(poly_bpf_2_inv.iter())
+            .map(|(&c1, &c2)| F::from_base_prime_field_elems([c1, c2]).unwrap())
+            .collect::<Vec<F>>();
+
+        res_over_f
     }
 }

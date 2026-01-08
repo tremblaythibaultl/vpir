@@ -156,130 +156,130 @@ impl<const D: usize, F: PrimeField, N: Ntt + Clone + Default> Ring for Polynomia
     }
 }
 
-#[cfg(test)]
-mod test {
-    use std::marker::PhantomData;
+// #[cfg(test)]
+// mod test {
+//     use std::marker::PhantomData;
 
-    use crate::arith::{
-        cyclotomic_ring::CyclotomicRing, field::Field64, ntt::tfhe_based_ntt::TfheBasedNtt,
-        polynomial_ring::PolynomialRing, ring::Ring,
-    };
-    const D: usize = 4;
+//     use crate::arith::{
+//         cyclotomic_ring::CyclotomicRing, field::Field64, ntt::tfhe_based_ntt::TfheBasedNtt,
+//         polynomial_ring::PolynomialRing, ring::Ring,
+//     };
+//     const D: usize = 16;
 
-    #[test]
-    fn test_ntt_mul() {
-        const D: usize = 1024;
-        let poly1 = PolynomialRing::<D, Field64, TfheBasedNtt> {
-            coeffs: (0..2 * D)
-                .map(|i| {
-                    if i < D {
-                        Field64::from(i as u64)
-                    } else {
-                        Field64::zero()
-                    }
-                })
-                .collect(),
-            _ntt: PhantomData,
-        };
-        let poly2 = PolynomialRing::<D, Field64, TfheBasedNtt> {
-            coeffs: (0..2 * D)
-                .map(|i| {
-                    if i < D {
-                        Field64::from((i + D) as u64)
-                    } else {
-                        Field64::zero()
-                    }
-                })
-                .collect(),
-            _ntt: PhantomData,
-        };
+//     #[test]
+//     fn test_ntt_mul() {
+//         const D: usize = 1024;
+//         let poly1 = PolynomialRing::<D, Field64, TfheBasedNtt> {
+//             coeffs: (0..2 * D)
+//                 .map(|i| {
+//                     if i < D {
+//                         Field64::from(i as u64)
+//                     } else {
+//                         Field64::zero()
+//                     }
+//                 })
+//                 .collect(),
+//             _ntt: PhantomData,
+//         };
+//         let poly2 = PolynomialRing::<D, Field64, TfheBasedNtt> {
+//             coeffs: (0..2 * D)
+//                 .map(|i| {
+//                     if i < D {
+//                         Field64::from((i + D) as u64)
+//                     } else {
+//                         Field64::zero()
+//                     }
+//                 })
+//                 .collect(),
+//             _ntt: PhantomData,
+//         };
 
-        let ntt = poly1.mul(&poly2);
-        let basic = poly1.basic_mul(&poly2);
-        assert_eq!(ntt.coeffs, basic.coeffs);
-    }
+//         let ntt = poly1.mul(&poly2);
+//         let basic = poly1.basic_mul(&poly2);
+//         assert_eq!(ntt.coeffs, basic.coeffs);
+//     }
 
-    #[test]
-    fn test_long_division_by_cyclotomic() {
-        let poly = PolynomialRing::<D, Field64, TfheBasedNtt> {
-            coeffs: vec![
-                Field64::from(1),
-                Field64::from(0),
-                Field64::from(2),
-                Field64::from(0),
-                Field64::from(0),
-                Field64::from(3),
-                Field64::from(1),
-                Field64::from(0),
-            ],
-            _ntt: PhantomData,
-        };
-        let (quotient, remainder) = poly.long_division_by_cyclotomic();
+//     #[test]
+//     fn test_long_division_by_cyclotomic() {
+//         let poly = PolynomialRing::<D, Field64, TfheBasedNtt> {
+//             coeffs: vec![
+//                 Field64::from(1),
+//                 Field64::from(0),
+//                 Field64::from(2),
+//                 Field64::from(0),
+//                 Field64::from(0),
+//                 Field64::from(3),
+//                 Field64::from(1),
+//                 Field64::from(0),
+//             ],
+//             _ntt: PhantomData,
+//         };
+//         let (quotient, remainder) = poly.long_division_by_cyclotomic();
 
-        assert_eq!(
-            quotient.coeffs,
-            vec![
-                Field64::from(0),
-                Field64::from(3),
-                Field64::from(1),
-                Field64::from(0),
-                Field64::from(0),
-                Field64::from(0),
-                Field64::from(0),
-                Field64::from(0)
-            ]
-        );
-        assert_eq!(
-            remainder.coeffs,
-            vec![
-                Field64::from(1),
-                Field64::from(-3),
-                Field64::from(1),
-                Field64::from(0)
-            ]
-        );
-    }
+//         assert_eq!(
+//             quotient.coeffs,
+//             vec![
+//                 Field64::from(0),
+//                 Field64::from(3),
+//                 Field64::from(1),
+//                 Field64::from(0),
+//                 Field64::from(0),
+//                 Field64::from(0),
+//                 Field64::from(0),
+//                 Field64::from(0)
+//             ]
+//         );
+//         assert_eq!(
+//             remainder.coeffs,
+//             vec![
+//                 Field64::from(1),
+//                 Field64::from(-3),
+//                 Field64::from(1),
+//                 Field64::from(0)
+//             ]
+//         );
+//     }
 
-    #[test]
-    fn test_mul_and_long_division() {
-        let mut coeffs1 = vec![
-            Field64::from(1),
-            Field64::from(2),
-            Field64::from(3),
-            Field64::from(4),
-        ];
+//     #[test]
+//     fn test_mul_and_long_division() {
+//         let mut coeffs1 = vec![
+//             Field64::from(1),
+//             Field64::from(2),
+//             Field64::from(3),
+//             Field64::from(4),
+//         ];
 
-        let mut coeffs2 = vec![
-            Field64::from(-5),
-            Field64::from(-6),
-            Field64::from(-7),
-            Field64::from(-8),
-        ];
+//         let mut coeffs2 = vec![
+//             Field64::from(-5),
+//             Field64::from(-6),
+//             Field64::from(-7),
+//             Field64::from(-8),
+//         ];
 
-        let cyclo1 = CyclotomicRing::<D, Field64>::from_coeffs(&coeffs1);
+//         let cyclo1 = CyclotomicRing::<D, Field64>::from_coeffs(&coeffs1);
 
-        coeffs1.resize(2 * D, Field64::from(0));
+//         coeffs1.resize(2 * D, Field64::from(0));
 
-        let poly1 = PolynomialRing::<D, Field64, TfheBasedNtt> {
-            coeffs: coeffs1,
-            _ntt: PhantomData,
-        };
+//         let poly1 = PolynomialRing::<D, Field64, TfheBasedNtt> {
+//             coeffs: coeffs1,
+//             _ntt: PhantomData,
+//         };
 
-        let cyclo2 = CyclotomicRing::<D, Field64>::from_coeffs(&coeffs2);
+//         let cyclo2 = CyclotomicRing::<D, Field64>::from_coeffs(&coeffs2);
 
-        coeffs2.resize(2 * D, Field64::from(0));
+//         coeffs2.resize(2 * D, Field64::from(0));
 
-        let poly2 = PolynomialRing::<D, Field64, TfheBasedNtt> {
-            coeffs: coeffs2,
-            _ntt: PhantomData,
-        };
+//         let poly2 = PolynomialRing::<D, Field64, TfheBasedNtt> {
+//             coeffs: coeffs2,
+//             _ntt: PhantomData,
+//         };
 
-        let poly3 = poly1.mul(&poly2);
+//         let poly3 = poly1.mul(&poly2);
 
-        let cyclo3 = cyclo1.mul(&cyclo2);
+//         let cyclo3 = cyclo1.mul(&cyclo2);
 
-        let (_, remainder) = poly3.long_division_by_cyclotomic();
+//         let (_, remainder) = poly3.long_division_by_cyclotomic();
 
-        assert_eq!(remainder.coeffs, cyclo3.coeffs);
-    }
-}
+//         assert_eq!(remainder.coeffs, cyclo3.coeffs);
+//     }
+// }

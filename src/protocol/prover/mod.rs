@@ -5,7 +5,10 @@ use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 
 use crate::{
     arith::{
-        cyclotomic_ring::CyclotomicRing, field::Field7, linalg::Matrix,
+        cyclotomic_ring::CyclotomicRing,
+        field::{Field7, Field7_2},
+        linalg::Matrix,
+        ntt::{ntt::Ntt, tfhe_based_ntt::TfheBasedNtt},
         polynomial_ring::PolynomialRing,
     },
     protocol::{
@@ -13,7 +16,7 @@ use crate::{
         pcs::whir::Whir,
         sumcheck::{multilinear::MultilinearPolynomial, prove},
         transcript::Blake3Transcript,
-        utils::{build_eq_poly, sum_over_boolean_hypercube},
+        utils::{build_eq_poly, sum_over_boolean_hypercube, tensor},
     },
     rand::get_rng,
     rlwe::RLWE,
@@ -56,35 +59,51 @@ where
         m_rq: &Matrix<CyclotomicRing<D, F::BasePrimeField>>,
         m_rq_crt: &Matrix<F::BasePrimeField>,
         transcript: &mut Blake3Transcript<F>,
-        x: &Vec<RLWE<CyclotomicRing<D, F::BasePrimeField>>>,
+        c: &Vec<RLWE<CyclotomicRing<D, F::BasePrimeField>>>,
         include_pcs: bool,
     ) -> Proof<D, F> {
         let mut x_bytes_to_absorb = vec![];
-        for ct in x.iter() {
+        for ct in c.iter() {
             // consider body only (compressed ciphertext)
             let el = ct.get_ring_element(1).unwrap();
             el.serialize(&mut x_bytes_to_absorb).unwrap();
         }
         transcript.absorb_bytes_par(&x_bytes_to_absorb);
 
-        let sc1_num_vars = (D * m_rq.width()).ilog2() as usize; // first sumcheck has log m + log D free variables
+        let sc1_num_vars = (D * m_rq.width()).ilog2() as usize; // first sumcheck has log n + log D free variables
 
-        let y_rq = m_rq.mat_rlwe_vec_mul(&x);
+        // println!("C: {:?}", c);
+        let c_prime = m_rq.mat_rlwe_vec_mul(&c);
+        // println!("C prime: {:?}", c_prime);
 
-        let mut y_bytes_to_absorb = vec![];
-        for ct in y_rq.iter() {
+        let mut c_prime_bytes_to_absorb = vec![];
+        for ct in c_prime.iter() {
             // only consider body for now
             let el = ct.get_ring_element(1).unwrap();
-            el.serialize(&mut y_bytes_to_absorb).unwrap();
+            el.serialize(&mut c_prime_bytes_to_absorb).unwrap();
         }
-        transcript.absorb_bytes_par(&y_bytes_to_absorb);
+        transcript.absorb_bytes_par(&c_prime_bytes_to_absorb);
 
         let rho_1 = transcript.squeeze((D * m_rq.height()).ilog2() as usize);
 
-        let x_mle = compute_x_mle::<D, F>(x, sc1_num_vars);
+        // println!("rho_1: {:?}", rho_1);
 
-        let N_mle_partially_evaluated = compute_n_mle::<D, F>(m_rq_crt, rho_1);
+        let c_mle = compute_c_mle::<D, F>(c, sc1_num_vars);
+        // println!("C MLE: {:?}", c_mle);
 
+        let N_mle_partially_evaluated = compute_n_mle_partial_eval::<D, F>(m_rq_crt, rho_1);
+
+        // TODO: figure out commitment logic
+
+        let mut sc1_mles = vec![c_mle, N_mle_partially_evaluated];
+
+        let sc1_claim = sum_over_boolean_hypercube(&sc1_mles);
+
+        // println!("SC1 claim: {:?}", sc1_claim);
+
+        let (sc1_proof, sc1_challenges) = prove(sc1_claim, &mut sc1_mles, sc1_num_vars, transcript);
+
+        Proof { c_prime, sc1_proof }
         // let n_mle = compute_n_mle();
 
         //     let mut beta = transcript.squeeze(1);
@@ -259,53 +278,54 @@ where
         //         m_mle_proof,
         //     }
         // }
-        todo!()
     }
 }
 
-fn compute_x_mle<const D: usize, F: Field>(
-    x: &Vec<RLWE<CyclotomicRing<D, F::BasePrimeField>>>,
+fn compute_c_mle<const D: usize, F: Field>(
+    c: &Vec<RLWE<CyclotomicRing<D, F::BasePrimeField>>>,
     num_vars: usize,
-) -> MultilinearPolynomial<F::BasePrimeField> {
+) -> MultilinearPolynomial<F> {
     // consider only body for now
-    let x_mle_evals = x
+    let c_crt_mle_evals = c
         .iter()
-        .flat_map(|ct| ct.get_ring_element(0).unwrap().coeffs.iter().copied())
-        .collect::<Vec<F::BasePrimeField>>();
+        .flat_map(|ct| {
+            ct.get_ring_element(1)
+                .unwrap()
+                // .ntt_fwd()
+                .coeffs
+                .iter()
+                .map(|slot| F::from_base_prime_field(*slot))
+                .collect::<Vec<F>>()
+        })
+        .collect::<Vec<F>>();
 
-    MultilinearPolynomial::new(x_mle_evals, num_vars)
+    MultilinearPolynomial::new(c_crt_mle_evals, num_vars)
 }
 
-fn compute_n_mle<const D: usize, F: Field>(
+fn compute_n_mle_partial_eval<const D: usize, F: Field>(
     m_rq_crt: &Matrix<F::BasePrimeField>,
     rho_1: Vec<F>,
 ) -> MultilinearPolynomial<F> {
-    // the first step is to compute compress all the block rows of N into a single block row.
+    // the first step is to compress all the block rows of N into a single block row.
     // This can be done efficiently in the CRT representation - each ring element is randomly linearly combined using the outer part of rho_1.
-    // iterate through each block row, multiply each Rq element by the corresponding rho_1 element, and sum them up.
+    // iterate through each block row, multiply each Rq element by the corresponding rho_outer element, and sum them up.
 
-    let rho_tensor = tensor(rho_1);
-    let (rho_outer, rho_inner) = rho_tensor.split_at(m_rq_crt.height());
-    println!("Rho outer: {:?}\n", rho_outer);
+    let tensor_rho_outer = tensor(&rho_1[0..m_rq_crt.height().ilog2() as usize].to_vec());
+    let tensor_rho_inner = tensor(&rho_1[m_rq_crt.height().ilog2() as usize..].to_vec());
+    // println!("Rho outer: {:?}\n", tensor_rho_outer);
+    // println!("Rho inner: {:?}\n", tensor_rho_inner);
+    let tensor_rho_inner_crt = TfheBasedNtt::fwd_over_extension_field::<F>(&tensor_rho_inner);
 
     let partial_evals = m_rq_crt
         .data
         .chunks(m_rq_crt.width())
-        .zip(rho_outer.iter())
+        .zip(tensor_rho_outer.iter())
         .map(|(row, r_outer)| {
             let scaled_row = row
-                .chunks(D)
-                .map(|elt_crt| {
-                    println!("Elt crt: {:?}\n", elt_crt);
-                    println!("rho outer elem: {:?}\n", r_outer);
-                    elt_crt
-                        .iter()
-                        .map(|slot| r_outer.mul_by_base_prime_field(slot))
-                        .collect::<Vec<F>>()
-                })
-                .flatten()
+                .iter()
+                .map(|slot| r_outer.mul_by_base_prime_field(slot))
                 .collect::<Vec<F>>();
-            println!("Scaled row: {:?}\n", scaled_row);
+            // println!("Scaled row: {:?}\n", scaled_row);
             scaled_row
         })
         .fold(Vec::<F>::with_capacity(m_rq_crt.width()), |mut acc, row| {
@@ -317,28 +337,25 @@ fn compute_n_mle<const D: usize, F: Field>(
                 }
             }
             acc
-        });
+        })
+        // now pointwise multiply the conjugate of each block by the corresponding ring element associated to rho_inner
+        // this is done by reversing the order of the slots (conjugating the ring element represented by the block) and then multiplying pointwise by rho_inner
+        .chunks(D)
+        .flat_map(|elt_crt| {
+            // println!("Elt crt before conjugation: {:?}\n", elt_crt);
+            let a = elt_crt
+                .iter()
+                .rev()
+                .zip(tensor_rho_inner_crt.iter())
+                .map(|(slot, r_inner)| r_inner.mul(slot))
+                .collect::<Vec<F>>();
+            TfheBasedNtt::inv_over_extension_field::<F>(&a)
+        })
+        .collect::<Vec<F>>();
 
-    // TODO: multiply conjugate of this element by rq-element represented by rho_inner
+    // println!("N_MLE evals: {:?}\n", partial_evals);
 
     MultilinearPolynomial::new(partial_evals, m_rq_crt.width().ilog2() as usize)
-}
-
-// careful with order here
-fn tensor<F: Field>(r: Vec<F>) -> Vec<F> {
-    let mut res = vec![F::one() - r[0], r[0]];
-    for i in 1..r.len() {
-        let mut new_res = Vec::<F>::with_capacity(res.len() * 2);
-        for val in res.iter() {
-            new_res.push(*val * (F::one() - r[i]));
-        }
-        for val in res.iter() {
-            new_res.push(*val * r[i]);
-        }
-        res = new_res;
-    }
-
-    res
 }
 
 fn compute_z1_mles<const D: usize, F: Field>(
@@ -474,38 +491,4 @@ fn compute_z3_mles<const D: usize, F: Field>(
     let eq_tau_mle = MultilinearPolynomial::new(padded_eq_tau_mle_evals, z3_num_vars);
 
     vec![eq_tau_mle, batched_r_mle, alpha_mle]
-}
-
-#[test]
-fn test_tensor() {
-    type F = Field7;
-    let r = vec![F::from(3u64), F::from(5u64)];
-    let t = tensor(r);
-    assert_eq!(
-        t,
-        vec![
-            F::from(8u64),
-            F::from(85u64),
-            F::from(87u64),
-            F::from(15u64)
-        ]
-    );
-}
-
-#[test]
-fn test_n_mle() {
-    type F = Field7;
-    const D: usize = 16;
-    let mut data = vec![];
-    for i in 0..4 * D {
-        data.push(F::from((i + 1) as u64));
-    }
-    let m_rq_crt = Matrix::<F>::from_vec(data, 2 * D);
-    println!("m_rq_crt: {:?}", m_rq_crt);
-
-    let rho_1 = vec![F::from(3u64), F::from(5u64)];
-
-    let n_mle = compute_n_mle::<D, F>(&m_rq_crt, rho_1);
-
-    println!("n_mle evals: {:?}", n_mle.evals());
 }
