@@ -21,7 +21,6 @@ mod test {
         pub const INTEGER_WIDTH: usize = 1 << 6;
         pub const INTEGER_HEIGHT: usize = 1 << 2;
         pub type F = Field7;
-        // pub type F2 = F;
         pub type F2 = Field7_2;
 
         // generate matrix data
@@ -30,7 +29,6 @@ mod test {
             .collect::<Vec<_>>();
 
         let m = Matrix::from_vec(data, INTEGER_WIDTH);
-        // println!("Matrix m: {:?}", m);
         // generate vector data
         let v = (1..=INTEGER_WIDTH)
             .map(|x| (x % P) as u64)
@@ -59,26 +57,21 @@ mod test {
 
         let (m_rq, m_rq_crt, mut transcript) = Prover::<D, F2>::preprocess(&m);
 
-        // println!("m_rq: {:?}\n", m_rq);
-        // println!("m_rq_crt: {:?}\n", m_rq_crt);
-
         let proof = Prover::<D, F2>::prove(&m_rq, &m_rq_crt, &mut transcript, &c, true);
 
-        // let res = &proof
-        //     .c_prime
-        //     .iter()
-        //     .map(|c| decrypt::<D, P, F>(&sk, c)[0])
-        //     .collect::<Vec<_>>();
+        let res = &proof
+            .c_prime
+            .iter()
+            .map(|c| decrypt::<D, P, F>(&sk, c)[0])
+            .collect::<Vec<_>>();
 
-        // // assert correctness of the protocol
-        // assert_eq!(m_v, *res);
+        // assert correctness of the protocol
+        assert_eq!(m_v, *res);
 
         let (m_rq, mut transcript) = Verifier::<D, F2>::preprocess(&m);
 
         let verifier_res = Verifier::<D, F2>::verify(&m_rq, &mut transcript, &c, &proof);
 
         assert!(verifier_res.is_ok());
-
-        println!("verifier_res: {:?}", verifier_res.unwrap());
     }
 }
