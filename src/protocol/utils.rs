@@ -1,7 +1,10 @@
 use ark_ff::Field;
 
 use crate::{
-    arith::{field::Field7, ntt::ntt::Ntt},
+    arith::{
+        field::Field7,
+        ntt::{ntt::Ntt, tfhe_based_ntt::TfheBasedNtt},
+    },
     protocol::sumcheck::multilinear::MultilinearPolynomial,
 };
 
@@ -69,6 +72,34 @@ pub fn tensor<F: Field>(r: &[F]) -> Vec<F> {
     }
 
     result
+}
+
+pub fn compute_f_mle_partial_eval<const D: usize, F: Field>(
+    sigma_inner: &[F],
+) -> MultilinearPolynomial<F> {
+    let tensor_sigma_inner = tensor(sigma_inner);
+
+    let mle_evals = TfheBasedNtt::fwd_over_field(&tensor_sigma_inner);
+
+    MultilinearPolynomial::new(mle_evals, D.ilog2() as usize)
+}
+
+pub fn compute_fpr_mle_partial_eval<const D: usize, F: Field>(
+    rho_inner: &[F],
+) -> MultilinearPolynomial<F> {
+    let tensor_rho_inner = tensor(rho_inner);
+
+    let mut mle_evals = TfheBasedNtt::fwd_over_field(&tensor_rho_inner);
+    // conjugate the resulting CRT slots, as premultiplying on F' is the same as postmultiplying on F composed with conjugation
+    mle_evals.reverse();
+
+    // scale by D^{-1} mod p
+    let d_inv = F::from(D as u64).inverse().unwrap();
+    for eval in mle_evals.iter_mut() {
+        *eval = eval.mul(&d_inv);
+    }
+
+    MultilinearPolynomial::new(mle_evals, D.ilog2() as usize)
 }
 
 #[test]

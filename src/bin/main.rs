@@ -18,11 +18,11 @@ mod test {
     fn test_functionality() {
         pub const D: usize = 1 << 4;
         pub const P: usize = 1 << 4;
-        pub const INTEGER_WIDTH: usize = 1 << 5;
-        pub const INTEGER_HEIGHT: usize = 1 << 1;
+        pub const INTEGER_WIDTH: usize = 1 << 6;
+        pub const INTEGER_HEIGHT: usize = 1 << 2;
         pub type F = Field7;
-        // pub type F2 = F;
-        pub type F2 = Field7_2;
+        pub type F2 = F;
+        // pub type F2 = Field7_2;
 
         // generate matrix data
         let data = (1..=INTEGER_HEIGHT * INTEGER_WIDTH)
@@ -78,5 +78,7 @@ mod test {
         let verifier_res = Verifier::<D, F2>::verify(&m_rq, &mut transcript, &c, &proof);
 
         assert!(verifier_res.is_ok());
+
+        println!("verifier_res: {:?}", verifier_res.unwrap());
     }
 }

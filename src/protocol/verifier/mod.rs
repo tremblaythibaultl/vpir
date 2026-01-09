@@ -7,7 +7,7 @@ use crate::{
         pcs::whir::Whir,
         sumcheck::multilinear::MultilinearPolynomial,
         transcript::Blake3Transcript,
-        utils::{build_eq_poly, tensor},
+        utils::{build_eq_poly, compute_f_mle_partial_eval, compute_fpr_mle_partial_eval, tensor},
     },
     rand::get_rng,
     rlwe::RLWE,
@@ -63,13 +63,14 @@ where
         }
         transcript.absorb_bytes_par(&c_prime_bytes_to_absorb);
 
-        let rho_1 = transcript.squeeze((D * m_rq.height()).ilog2() as usize);
+        let rho = transcript.squeeze((D * m_rq.height()).ilog2() as usize);
 
         // println!("rho_1: {:?}", rho_1);
 
         let sc1_num_vars = (D * m_rq.width()).ilog2() as usize; // first sumcheck has log n + log D free variables
+        let sc2_num_vars = D.ilog2() as usize; // second sumcheck has log D free variables
 
-        let (sc1_original_claim, sc1_final_claim, sc1_challenges) = proof
+        let (sc1_original_claim, sc1_final_claim, sigma) = proof
             .sc1_proof
             .verify(sc1_num_vars, 2, transcript)
             .map_err(|_| ())?;
@@ -80,9 +81,7 @@ where
         // );
 
         // compute c_prime(rho_1)
-        let tensor_rho_1 = tensor(&rho_1);
-
-        // println!("tensor_rho_1: {:?}", tensor_rho_1);
+        let tensor_rho = tensor(&rho);
 
         // println!("Evaluating c_prime at rho_1...");
         // println!("c_prime: {:?}", proof.c_prime);
@@ -95,19 +94,84 @@ where
                     .unwrap()
                     .coeffs
                     .iter()
-                    .zip(&tensor_rho_1[D * i..D * (i + 1)])
+                    .zip(&tensor_rho[D * i..D * (i + 1)])
                     .map(|(c, r)| r.mul_by_base_prime_field(c))
                     .sum::<F>()
             })
             .sum::<F>();
 
-        // println!("c_prime_eval at rho_1: {:?}", c_prime_eval);
+        let (sc2_original_claim, sc2_final_claim, tau) = proof
+            .sc2_proof
+            .verify(sc2_num_vars, 3, transcript)
+            .map_err(|_| ())?;
 
-        if c_prime_eval != sc1_original_claim {
+        let (rho_outer, rho_inner) = rho.split_at(m_rq.height().ilog2() as usize);
+        let (sigma_outer, sigma_inner) = sigma.split_at(m_rq.width().ilog2() as usize);
+
+        let tensor_sigma = tensor(&sigma);
+        let tensor_tau = tensor(&tau);
+
+        let f_mle_eval = compute_f_mle_partial_eval::<D, F>(sigma_inner)
+            .evals()
+            .iter()
+            .zip(&tensor_tau)
+            .map(|(eval, t)| *eval * *t)
+            .sum::<F>();
+
+        let fpr_mle_eval = compute_fpr_mle_partial_eval::<D, F>(rho_inner)
+            .evals()
+            .iter()
+            .zip(&tensor_tau)
+            .map(|(eval, t)| *eval * *t)
+            .sum::<F>();
+
+        let N_mle_test = fpr_mle_eval * proof.m_crt_mle_proof * f_mle_eval;
+
+        if N_mle_test != sc2_final_claim {
+            println!(
+                "N_mle_test: {:?}, sc2_final_claim: {:?}",
+                N_mle_test, sc2_final_claim
+            );
             return Err(());
         }
 
-        Ok(vec![sc1_original_claim, sc1_final_claim])
+        let c_eval = c
+            .iter()
+            .enumerate()
+            .map(|(i, ct)| {
+                ct.get_ring_element(1)
+                    .unwrap()
+                    .coeffs
+                    .iter()
+                    .zip(&tensor_sigma[D * i..D * (i + 1)])
+                    .map(|(c, r)| r.mul_by_base_prime_field(c))
+                    .sum::<F>()
+            })
+            .sum::<F>();
+        let main_sumcheck_test = sc2_original_claim * c_eval;
+
+        if main_sumcheck_test != sc1_final_claim {
+            println!(
+                "main_sumcheck_test: {:?}, sc1_final_claim: {:?}",
+                main_sumcheck_test, sc1_final_claim
+            );
+            return Err(());
+        }
+
+        if c_prime_eval != sc1_original_claim {
+            println!(
+                "c_prime_eval: {:?}, sc1_original_claim: {:?}",
+                c_prime_eval, sc1_original_claim
+            );
+            return Err(());
+        }
+
+        Ok(vec![
+            sc1_original_claim,
+            sc1_final_claim,
+            sc2_original_claim,
+            sc2_final_claim,
+        ])
 
         // let mut beta = transcript.squeeze(1);
         // beta.push(beta[0] * beta[0]);

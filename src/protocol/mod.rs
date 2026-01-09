@@ -17,6 +17,8 @@ pub mod verifier;
 pub struct Proof<const D: usize, F: Field> {
     pub c_prime: Vec<RLWE<CyclotomicRing<D, F::BasePrimeField>>>,
     pub sc1_proof: SumCheckProof<F>,
-    // pub sc2_proof: SumCheckProof<F>,
-    // pub m_mle_proof: Option<WhirProof<F>>,
+    pub sc2_proof: SumCheckProof<F>,
+    pub m_crt_mle_proof: F,
+    // TODO: plug in whir here
+    // pub m_crt_mle_proof: Option<WhirProof<F>>,
 }
