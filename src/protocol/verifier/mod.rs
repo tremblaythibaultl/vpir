@@ -55,13 +55,35 @@ where
         }
         transcript.absorb_bytes_par(&c_bytes_to_absorb);
 
-        let mut c_prime_bytes_to_absorb = vec![];
-        for ct in proof.c_prime.iter() {
-            // only consider body for now
-            let el = ct.get_ring_element(1).unwrap();
-            el.serialize(&mut c_prime_bytes_to_absorb).unwrap();
+        let mut beta = transcript.squeeze(1);
+        beta.push(beta[0] * beta[0]); // beta^2 - assumes RLWE rank is 1
+
+        println!("beta verifier: {:?}", beta); // --- IGNORE ---
+
+        let c_prime_batched = proof
+            .c_prime
+            .par_iter()
+            .map(|ct| {
+                ct.get_ring_element(0)
+                    .unwrap()
+                    .coeffs
+                    .iter()
+                    .zip(ct.get_ring_element(1).unwrap().coeffs.iter())
+                    .map(|(c0, c1)| {
+                        beta[0].mul_by_base_prime_field(&c0) + beta[1].mul_by_base_prime_field(&c1)
+                    })
+                    .collect::<Vec<F>>()
+            })
+            .flatten()
+            .collect::<Vec<F>>();
+
+        let mut c_prime_batched_bytes_to_absorb = vec![];
+        for c_prime_batched_i in c_prime_batched.iter() {
+            c_prime_batched_i
+                .serialize_uncompressed(&mut c_prime_batched_bytes_to_absorb)
+                .unwrap();
         }
-        transcript.absorb_bytes_par(&c_prime_bytes_to_absorb);
+        transcript.absorb_bytes_par(&c_prime_batched_bytes_to_absorb);
 
         let rho = transcript.squeeze((D * m_rq.height()).ilog2() as usize);
 

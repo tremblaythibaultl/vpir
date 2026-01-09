@@ -18,8 +18,8 @@ mod test {
     fn test_functionality() {
         pub const D: usize = 1 << 4;
         pub const P: usize = 1 << 4;
-        pub const INTEGER_WIDTH: usize = 1 << 6;
-        pub const INTEGER_HEIGHT: usize = 1 << 2;
+        pub const INTEGER_WIDTH: usize = 1 << 5;
+        pub const INTEGER_HEIGHT: usize = 1 << 1;
         pub type F = Field7;
         pub type F2 = Field7_2;
 
