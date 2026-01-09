@@ -58,8 +58,6 @@ where
         let mut beta = transcript.squeeze(1);
         beta.push(beta[0] * beta[0]); // beta^2 - assumes RLWE rank is 1
 
-        println!("beta verifier: {:?}", beta); // --- IGNORE ---
-
         let c_prime_batched = proof
             .c_prime
             .par_iter()

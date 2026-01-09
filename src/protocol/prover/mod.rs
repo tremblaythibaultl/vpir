@@ -77,8 +77,6 @@ where
         let mut beta = transcript.squeeze(1);
         beta.push(beta[0] * beta[0]); // beta^2 - assumes RLWE rank is 1
 
-        println!("beta prover: {:?}", beta); // --- IGNORE ---
-
         let c_prime = m_rq.mat_rlwe_vec_mul(&c);
 
         let c_prime_batched = c_prime
