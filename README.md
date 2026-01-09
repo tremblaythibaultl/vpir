@@ -32,7 +32,7 @@ cargo test --release -- --ignored
 
 To reproduce the results presented in the paper, one may run the provided benchmarks by executing 
 ```bash
-cargo bench --bench functionality_bench | tee <filename>
+cargo bench --bench bench | tee <filename>
 ```
 from the project root. This will save the benchmark results to the `<filename>` file.
 

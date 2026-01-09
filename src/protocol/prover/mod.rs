@@ -138,14 +138,20 @@ where
         let sc2_claim = sum_over_boolean_hypercube(&sc2_mles);
         let (sc2_proof, tau) = prove(sc2_claim, &mut sc2_mles, D.ilog2() as usize, transcript);
 
-        // TODO: plug in whir here
-        let tensor_tau = tensor(&tau);
-        let m_crt_mle_proof = m_crt_mle_partially_evaluated
-            .evals()
-            .iter()
-            .zip(&tensor_tau)
-            .map(|(eval, t)| *eval * *t)
-            .sum::<F>();
+        let m_crt_mle_proof = if include_pcs {
+            // TODO: plug in whir here
+            let tensor_tau = tensor(&tau);
+            Some(
+                m_crt_mle_partially_evaluated
+                    .evals()
+                    .iter()
+                    .zip(&tensor_tau)
+                    .map(|(eval, t)| *eval * *t)
+                    .sum::<F>(),
+            )
+        } else {
+            None
+        };
 
         Proof {
             c_prime,

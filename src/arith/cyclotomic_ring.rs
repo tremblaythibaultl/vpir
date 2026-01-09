@@ -239,7 +239,7 @@ mod test {
 
     use crate::arith::{
         cyclotomic_ring::{CyclotomicRing, NTT_CUTOFF},
-        field::{Field7, Field7_2, Field64},
+        field::{Field7, Field7_2, Field64, Field64_2},
         ntt::{ntt::Ntt, tfhe_based_ntt::TfheBasedNtt},
         ring::Ring,
     };
@@ -306,7 +306,7 @@ mod test {
 
     #[test]
     fn test_ntt_mul() {
-        const D: usize = NTT_CUTOFF * 8;
+        const D: usize = 1 << 10;
         let lhs = CyclotomicRing::<D, Field64>::get_random();
         let rhs = CyclotomicRing::<D, Field64>::get_random();
 
@@ -316,55 +316,8 @@ mod test {
     }
 
     #[test]
-    fn test_ntt_mul_small() {
-        const D: usize = 16;
-
-        let mut coeffs = vec![
-            Field7::from(94u64),
-            Field7::from(31u64),
-            Field7::from(8u64),
-            Field7::from(40u64),
-            Field7::from(7u64),
-            Field7::from(7u64),
-            Field7::from(29u64),
-            Field7::from(73u64),
-            Field7::from(96u64),
-            Field7::from(88u64),
-            Field7::from(17u64),
-            Field7::from(81u64),
-            Field7::from(76u64),
-            Field7::from(23u64),
-            Field7::from(1u64),
-            Field7::from(35u64),
-        ];
-
-        println!("Coeffs: {:?}\n", coeffs);
-
-        let elt = CyclotomicRing::<D, Field7>::from_coeffs(&coeffs);
-        let crt = elt.ntt_fwd();
-        println!("NTT coeffs: {:?}\n", crt);
-        let inv = TfheBasedNtt::inv::<Field7>(&crt);
-        println!("Inv NTT coeffs: {:?}\n", inv);
-
-        // let mut conj_coeffs = vec![coeffs[0]];
-        // conj_coeffs.append(
-        //     &mut coeffs[1..]
-        //         .iter()
-        //         .rev()
-        //         .map(|c| c.neg())
-        //         .collect::<Vec<Field7>>(),
-        // );
-
-        // println!("conj coeffs: {:?}\n", &conj_coeffs);
-
-        // let conj_elt = CyclotomicRing::<D, Field7>::from_coeffs(&conj_coeffs);
-        // let conj_crt = conj_elt.ntt_fwd();
-        // println!("NTT conj coeffs: {:?}\n", conj_crt);
-    }
-
-    #[test]
     fn test_mul_via_ntt() {
-        const D: usize = NTT_CUTOFF * 8;
+        const D: usize = 1 << 10;
         let lhs = CyclotomicRing::<D, Field64>::get_random();
         let rhs = CyclotomicRing::<D, Field64>::get_random();
 
@@ -375,7 +328,7 @@ mod test {
 
     #[test]
     fn test_mul_via_basic() {
-        const D: usize = NTT_CUTOFF / 2;
+        const D: usize = 1 << 10;
         let lhs = CyclotomicRing::<D, Field64>::get_random();
         let rhs = CyclotomicRing::<D, Field64>::get_random();
 
@@ -388,20 +341,19 @@ mod test {
     // can be computed by performing two NTTs on the ring over Fp.
     #[test]
     fn test_ntt_fwd_over_quadratic_extension() {
-        const D: usize = NTT_CUTOFF * 8;
+        const D: usize = 1 << 10;
 
         let coeffs_1 = (1..=D)
-            .map(|i| Field7::from(i as u64))
-            .collect::<Vec<Field7>>();
-
-        let elt1 = CyclotomicRing::<D, Field7>::from_coeffs(&coeffs_1);
+            .map(|i| Field64::from(i as u64))
+            .collect::<Vec<Field64>>();
+        let elt1 = CyclotomicRing::<D, Field64>::from_coeffs(&coeffs_1);
         let crt1 = elt1.ntt_fwd();
 
         let coeffs_2 = (1..=D)
-            .map(|i| Field7::from((i + 1) as u64))
-            .collect::<Vec<Field7>>();
+            .map(|i| Field64::from((i + 1) as u64))
+            .collect::<Vec<Field64>>();
 
-        let elt2 = CyclotomicRing::<D, Field7>::from_coeffs(&coeffs_2);
+        let elt2 = CyclotomicRing::<D, Field64>::from_coeffs(&coeffs_2);
         let crt2 = elt2.ntt_fwd();
 
         let coeffs_ext_field = coeffs_1
@@ -411,18 +363,18 @@ mod test {
                 let mut elts = Vec::with_capacity(2);
                 elts.push(c1);
                 elts.push(c2);
-                Field7_2::from_base_prime_field_elems(elts.into_iter()).unwrap()
+                Field64_2::from_base_prime_field_elems(elts.into_iter()).unwrap()
             })
-            .collect::<Vec<Field7_2>>();
+            .collect::<Vec<Field64_2>>();
 
         let fwd_ntt_ext_field =
-            TfheBasedNtt::fwd_over_extension_field::<Field7_2>(&coeffs_ext_field);
+            TfheBasedNtt::fwd_over_extension_field::<Field64_2>(&coeffs_ext_field);
 
         let expected_ext_field = crt1
             .into_iter()
             .zip(crt2.into_iter())
-            .map(|(c1, c2)| Field7_2::from_base_prime_field_elems([c1, c2]).unwrap())
-            .collect::<Vec<Field7_2>>();
+            .map(|(c1, c2)| Field64_2::from_base_prime_field_elems([c1, c2]).unwrap())
+            .collect::<Vec<Field64_2>>();
 
         assert_eq!(fwd_ntt_ext_field, expected_ext_field);
     }
@@ -431,20 +383,19 @@ mod test {
     // can be computed by performing two NTTs on the ring over Fp.
     #[test]
     fn test_ntt_inv_over_quadratic_extension() {
-        const D: usize = NTT_CUTOFF * 8;
+        const D: usize = 1 << 10;
 
         let coeffs_1 = (1..=D)
-            .map(|i| Field7::from(i as u64))
-            .collect::<Vec<Field7>>();
-
-        let elt1 = CyclotomicRing::<D, Field7>::from_coeffs(&coeffs_1);
+            .map(|i| Field64::from(i as u64))
+            .collect::<Vec<Field64>>();
+        let elt1 = CyclotomicRing::<D, Field64>::from_coeffs(&coeffs_1);
         let crt1 = elt1.ntt_fwd();
 
         let coeffs_2 = (1..=D)
-            .map(|i| Field7::from((i + 1) as u64))
-            .collect::<Vec<Field7>>();
+            .map(|i| Field64::from((i + 1) as u64))
+            .collect::<Vec<Field64>>();
 
-        let elt2 = CyclotomicRing::<D, Field7>::from_coeffs(&coeffs_2);
+        let elt2 = CyclotomicRing::<D, Field64>::from_coeffs(&coeffs_2);
         let crt2 = elt2.ntt_fwd();
 
         let crt_ext_field = crt1
@@ -454,17 +405,16 @@ mod test {
                 let mut elts = Vec::with_capacity(2);
                 elts.push(*c1);
                 elts.push(*c2);
-                Field7_2::from_base_prime_field_elems(elts.into_iter()).unwrap()
+                Field64_2::from_base_prime_field_elems(elts.into_iter()).unwrap()
             })
-            .collect::<Vec<Field7_2>>();
+            .collect::<Vec<Field64_2>>();
 
-        let inv_ntt_ext_field = TfheBasedNtt::inv_over_extension_field::<Field7_2>(&crt_ext_field);
-
+        let inv_ntt_ext_field = TfheBasedNtt::inv_over_extension_field::<Field64_2>(&crt_ext_field);
         let expected_ext_field = coeffs_1
             .into_iter()
             .zip(coeffs_2.into_iter())
-            .map(|(c1, c2)| Field7_2::from_base_prime_field_elems([c1, c2]).unwrap())
-            .collect::<Vec<Field7_2>>();
+            .map(|(c1, c2)| Field64_2::from_base_prime_field_elems([c1, c2]).unwrap())
+            .collect::<Vec<Field64_2>>();
 
         assert_eq!(inv_ntt_ext_field, expected_ext_field);
     }

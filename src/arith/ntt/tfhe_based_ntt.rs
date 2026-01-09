@@ -10,7 +10,7 @@ use whir::poly_utils::coeffs;
 
 use crate::arith::{
     cyclotomic_ring::CyclotomicRing,
-    field::{Field7, Field7_2},
+    field::{Field7, Field7_2, Field64},
     ntt::ntt::Ntt,
 };
 
@@ -97,27 +97,17 @@ impl Ntt for TfheBasedNtt {
         plan.fwd(&mut poly_u64);
 
         let mut reordered = vec![0u64; polynomial_size];
+
         for i in 0..polynomial_size {
             reordered[i.reverse_bits() as usize
                 >> (usize::BITS as usize - polynomial_size.ilog2() as usize)] = poly_u64[i];
         }
 
-        let (first, second) = reordered.split_at_mut(polynomial_size / 2);
-
-        let p1: *mut [u64] = first;
-        let p2: *mut [u64] = second;
-        unsafe {
-            let p1_fixed = p1 as *mut [u64; 8];
-            let p2_fixed = p2 as *mut [u64; 8];
-            ptr::swap(p1_fixed, p2_fixed);
-        }
-
-        reordered.reverse();
-
         let mut res = vec![F::ZERO; polynomial_size];
         for (i, coeff) in reordered.iter().enumerate() {
             res[i] = F::from(*coeff);
         }
+        // println!("TFHE NTT FWD result: {:?}", res);
         res
     }
 
@@ -129,18 +119,6 @@ impl Ntt for TfheBasedNtt {
             .iter()
             .map(|c| c.into_bigint().as_ref()[0])
             .collect::<Vec<u64>>();
-
-        poly_u64.reverse();
-
-        let (first, second) = poly_u64.split_at_mut(polynomial_size / 2);
-
-        let p1: *mut [u64] = first;
-        let p2: *mut [u64] = second;
-        unsafe {
-            let p1_fixed = p1 as *mut [u64; 8];
-            let p2_fixed = p2 as *mut [u64; 8];
-            ptr::swap(p1_fixed, p2_fixed);
-        }
 
         let mut reordered = vec![0u64; polynomial_size];
 
@@ -270,4 +248,17 @@ impl Ntt for TfheBasedNtt {
 
         res_over_f
     }
+}
+
+#[test]
+fn test_ntt_fwd() {
+    const D: usize = 1 << 6;
+
+    let coeffs = (1..=D)
+        .map(|i| Field64::from(i as u64))
+        .collect::<Vec<Field64>>();
+
+    TfheBasedNtt::fwd::<Field64>(&coeffs);
+    // let elt = CyclotomicRing::<D, Field64>::from_coeffs(&coeffs);
+    // let crt = elt.ntt_fwd();
 }

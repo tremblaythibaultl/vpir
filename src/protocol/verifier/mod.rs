@@ -136,7 +136,7 @@ where
             .map(|(eval, t)| *eval * *t)
             .sum::<F>();
 
-        let N_mle_test = fpr_mle_eval * proof.m_crt_mle_proof * f_mle_eval;
+        let N_mle_test = fpr_mle_eval * proof.m_crt_mle_proof.unwrap() * f_mle_eval;
 
         if N_mle_test != sc2_final_claim {
             println!(

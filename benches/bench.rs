@@ -188,67 +188,43 @@ fn bench_vector_encryption(c: &mut Criterion) {
     group.finish();
 }
 
-// fn bench_prover_computation(c: &mut Criterion) {
-//     let mut group = c.benchmark_group("prover_computation");
-//     for &t in TS.iter() {
-//         for &h in HEIGHTS.iter() {
-//             let id = BenchmarkId::new("prover_computation", format!("T{}_H{}", t, h));
+fn bench_prover_computation(c: &mut Criterion) {
+    let mut group = c.benchmark_group("prover_computation");
+    for &t in TS.iter() {
+        for &h in HEIGHTS.iter() {
+            let id = BenchmarkId::new("prover_computation", format!("T{}_H{}", t, h));
 
-//             // Preprocess once per parameter combination, then measure prove.
-//             let (m, _, _, _, x) = setup_benchmark_data(t, h);
+            // Preprocess once per parameter combination, then measure prove.
+            let (m, _, _, _, c) = setup_benchmark_data(t, h);
 
-//             let (m_rq, m_polyring, m_mle, m_mle_over_base_f, z1_num_vars, mut transcript) =
-//                 Prover::<D, F2>::preprocess(&m);
+            let (m_rq, m_rq_crt, mut transcript) = Prover::<D, F2>::preprocess(&m);
 
-//             group.bench_with_input(id, &(t, h), move |b, _| {
-//                 b.iter(|| {
-//                     Prover::<D, F2>::prove(
-//                         &m_rq,
-//                         &m_polyring,
-//                         &m_mle,
-//                         &m_mle_over_base_f,
-//                         z1_num_vars,
-//                         &mut transcript,
-//                         &x,
-//                         true,
-//                     )
-//                 });
-//             });
-//         }
-//     }
-//     group.finish();
-// }
+            group.bench_with_input(id, &(t, h), move |b, _| {
+                b.iter(|| Prover::<D, F2>::prove(&m_rq, &m_rq_crt, &mut transcript, &c, true));
+            });
+        }
+    }
+    group.finish();
+}
 
-// fn bench_prover_computation_without_pcs(c: &mut Criterion) {
-//     let mut group = c.benchmark_group("no_pcs");
-//     for &t in TS.iter() {
-//         for &h in HEIGHTS.iter() {
-//             let id = BenchmarkId::new("no_pcs", format!("T{}_H{}", t, h));
+fn bench_prover_computation_without_pcs(c: &mut Criterion) {
+    let mut group = c.benchmark_group("no_pcs");
+    for &t in TS.iter() {
+        for &h in HEIGHTS.iter() {
+            let id = BenchmarkId::new("no_pcs", format!("T{}_H{}", t, h));
 
-//             // Preprocess once per parameter combination, then measure prove.
-//             let (m, _, _, _, x) = setup_benchmark_data(t, h);
+            // Preprocess once per parameter combination, then measure prove.
+            let (m, _, _, _, c) = setup_benchmark_data(t, h);
 
-//             let (m_rq, m_polyring, m_mle, m_mle_over_base_f, z1_num_vars, mut transcript) =
-//                 Prover::<D, F2>::preprocess(&m);
+            let (m_rq, m_rq_crt, mut transcript) = Prover::<D, F2>::preprocess(&m);
 
-//             group.bench_with_input(id, &(t, h), move |b, _| {
-//                 b.iter(|| {
-//                     Prover::<D, F2>::prove(
-//                         &m_rq,
-//                         &m_polyring,
-//                         &m_mle,
-//                         &m_mle_over_base_f,
-//                         z1_num_vars,
-//                         &mut transcript,
-//                         &x,
-//                         false,
-//                     )
-//                 });
-//             });
-//         }
-//     }
-//     group.finish();
-// }
+            group.bench_with_input(id, &(t, h), move |b, _| {
+                b.iter(|| Prover::<D, F2>::prove(&m_rq, &m_rq_crt, &mut transcript, &c, false));
+            });
+        }
+    }
+    group.finish();
+}
 
 fn bench_result_decryption(c: &mut Criterion) {
     let mut group = c.benchmark_group("result_decryption");
@@ -256,25 +232,19 @@ fn bench_result_decryption(c: &mut Criterion) {
         for &h in HEIGHTS.iter() {
             let id = BenchmarkId::new("result_decryption", format!("T{}_H{}", t, h));
 
-            let (m, _, _v, sk, x) = setup_benchmark_data(t, h);
+            let (m, _, _v, sk, c) = setup_benchmark_data(t, h);
 
             let (m_rq, m_rq_crt, mut transcript) = Prover::<D, F2>::preprocess(&m);
 
-            // let proof = Prover::<D, F2>::prove(
-            //     &m_rq,
-            //     &m_rq_crt,
-            //     &mut transcript,
-            //     &x,
-            //     true,
-            // );
+            let proof = Prover::<D, F2>::prove(&m_rq, &m_rq_crt, &mut transcript, &c, true);
 
             group.bench_with_input(id, &(t, h), |b, _| {
                 b.iter(|| {
-                    // proof
-                    // .y
-                    // .par_iter()
-                    // .map(|c| decrypt::<D, P, F>(&sk, c)[0])
-                    // .collect::<Vec<_>>()
+                    proof
+                        .c_prime
+                        .par_iter()
+                        .map(|c| decrypt::<D, P, F>(&sk, c)[0])
+                        .collect::<Vec<_>>()
                 })
             });
         }
@@ -288,49 +258,27 @@ fn bench_verifier_computation(c: &mut Criterion) {
         for &h in HEIGHTS.iter() {
             let id = BenchmarkId::new("verifier_computation", format!("T{}_H{}", t, h));
 
-            let (m, _, _v, _sk, x) = setup_benchmark_data(t, h);
+            let (m, _, _, _sk, c) = setup_benchmark_data(t, h);
 
-            let (m_rq, m_rq_crt, mut transcript) = Prover::<D, F2>::preprocess(&m);
-            Prover::<D, F2>::preprocess(&m);
+            let (m_rq, m_rq_crt, mut prover_transcript) = Prover::<D, F2>::preprocess(&m);
 
-            // let proof = Prover::<D, F2>::prove(
-            //     &m_rq,
-            //     &m_polyring,
-            //     &m_mle,
-            //     &m_mle_over_base_f,
-            //     z1_num_vars,
-            //     &mut transcript,
-            //     &x,
-            //     true,
-            // );
+            let proof = Prover::<D, F2>::prove(&m_rq, &m_rq_crt, &mut prover_transcript, &c, true);
 
             // let field_elt_size = F2::field_size_in_bits() / 8;
-            // let sumcheck_1_size = proof.z1_sumcheck_proof.size_in_bytes();
-            // let sumcheck_2_size = proof.z3_sumcheck_proof.size_in_bytes();
+            // let sumcheck_1_size = proof.sc1_proof.size_in_bytes();
+            // let sumcheck_2_size = proof.sc2_proof.size_in_bytes();
 
-            // let proof_size = sumcheck_1_size
-            // + sumcheck_2_size
-            // + proof.r0_mle_proof.as_ref().unwrap().proof.len()
-            // + field_elt_size // add one field elt for the claim
-            // + proof.r1_mle_proof.as_ref().unwrap().proof.len()
-            // + field_elt_size // add one field elt for the claim
-            // + proof.m_mle_proof.as_ref().unwrap().proof.len()
-            // + field_elt_size // add one field elt for the claim
-            // + 128; // add 128 bytes for the commitments
+            // let proof_size = sumcheck_1_size + sumcheck_2_size;
+            // TODO: add whir proof size once implemented
 
-            // let (m_rq, z1_num_vars, transcript) = Verifier::<D, F2>::preprocess(&m);
+            let (m_rq, verifier_transcript) = Verifier::<D, F2>::preprocess(&m);
 
-            // group.bench_with_input(id, &(t, h), |b, _| {
-            //     b.iter(|| {
-            //         Verifier::<D, F2>::verify(
-            //             &m_rq,
-            //             z1_num_vars,
-            //             &mut transcript.clone(),
-            //             &x,
-            //             &proof,
-            //         )
-            //     })
-            // });
+            group.bench_with_input(id, &(t, h), |b, _| {
+                b.iter(|| {
+                    Verifier::<D, F2>::verify(&m_rq, &mut verifier_transcript.clone(), &c, &proof)
+                        .unwrap()
+                })
+            });
             // println!("Proof size (in bytes): {}", proof_size);
         }
     }
@@ -341,11 +289,11 @@ criterion_group!(
     name = benches;
     config = Criterion::default().sample_size(10);
     targets =
-        bench_plaintext_matvec,
-        bench_vector_encryption,
+        // bench_plaintext_matvec,
+        // bench_vector_encryption,
         // bench_prover_computation,
         // bench_prover_computation_without_pcs,
-        bench_result_decryption,
+        // bench_result_decryption,
         bench_verifier_computation,
 );
 
