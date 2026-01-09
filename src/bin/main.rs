@@ -21,8 +21,8 @@ mod test {
         pub const INTEGER_WIDTH: usize = 1 << 6;
         pub const INTEGER_HEIGHT: usize = 1 << 2;
         pub type F = Field7;
-        pub type F2 = F;
-        // pub type F2 = Field7_2;
+        // pub type F2 = F;
+        pub type F2 = Field7_2;
 
         // generate matrix data
         let data = (1..=INTEGER_HEIGHT * INTEGER_WIDTH)

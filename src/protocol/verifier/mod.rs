@@ -148,20 +148,21 @@ where
                     .sum::<F>()
             })
             .sum::<F>();
-        let main_sumcheck_test = sc2_original_claim * c_eval;
 
-        if main_sumcheck_test != sc1_final_claim {
-            println!(
-                "main_sumcheck_test: {:?}, sc1_final_claim: {:?}",
-                main_sumcheck_test, sc1_final_claim
-            );
-            return Err(());
-        }
+        let main_sumcheck_test = sc2_original_claim * c_eval;
 
         if c_prime_eval != sc1_original_claim {
             println!(
                 "c_prime_eval: {:?}, sc1_original_claim: {:?}",
                 c_prime_eval, sc1_original_claim
+            );
+            return Err(());
+        }
+
+        if main_sumcheck_test != sc1_final_claim {
+            println!(
+                "main_sumcheck_test: {:?}, sc1_final_claim: {:?}",
+                main_sumcheck_test, sc1_final_claim
             );
             return Err(());
         }

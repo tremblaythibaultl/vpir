@@ -160,6 +160,9 @@ impl Ntt for TfheBasedNtt {
     }
 
     fn fwd_over_field<F: Field>(crt: &[F]) -> Vec<F> {
+        if F::extension_degree() == 2 {
+            return Self::fwd_over_extension_field::<F>(crt);
+        }
         assert_eq!(
             F::extension_degree(),
             1,
@@ -184,6 +187,9 @@ impl Ntt for TfheBasedNtt {
     }
 
     fn inv_over_field<F: Field>(crt: &[F]) -> Vec<F> {
+        if F::extension_degree() == 2 {
+            return Self::inv_over_extension_field::<F>(crt);
+        }
         assert_eq!(
             F::extension_degree(),
             1,
