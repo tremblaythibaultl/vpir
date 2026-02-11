@@ -3,7 +3,7 @@ fn main() {}
 #[cfg(test)]
 mod test {
     use ark_ff::PrimeField;
-    use veri_mat_mul::{
+    use matvecmul::{
         arith::{
             cyclotomic_ring::CyclotomicRing,
             field::{Field7, Field7_2, Field64, Field64_2},
@@ -14,12 +14,12 @@ mod test {
     };
 
     #[test]
-    #[ignore]
+    // #[ignore]
     fn test_functionality() {
         pub const D: usize = 1 << 10;
         pub const P: usize = 1 << 4;
-        pub const INTEGER_WIDTH: usize = 1 << 11;
-        pub const INTEGER_HEIGHT: usize = 1 << 2;
+        pub const INTEGER_WIDTH: usize = 1 << 20;
+        pub const INTEGER_HEIGHT: usize = 1 << 4;
         pub type F = Field64;
         pub type F2 = Field64_2;
 

@@ -1,10 +1,6 @@
 use ark_ff::UniformRand;
 use criterion::{BatchSize, BenchmarkId, Criterion, criterion_group, criterion_main};
-use rayon::{
-    iter::{IntoParallelRefIterator, ParallelIterator},
-    slice::ParallelSlice,
-};
-use veri_mat_mul::{
+use matvecmul::{
     arith::{
         cyclotomic_ring::CyclotomicRing,
         field::{Field64, Field64_2},
@@ -16,6 +12,10 @@ use veri_mat_mul::{
     },
     rand::get_rng,
     rlwe::{RLWE, decrypt, encrypt},
+};
+use rayon::{
+    iter::{IntoParallelRefIterator, ParallelIterator},
+    slice::ParallelSlice,
 };
 use whir::crypto::fields::FieldWithSize;
 

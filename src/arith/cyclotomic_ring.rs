@@ -245,7 +245,6 @@ mod test {
     };
     use ark_ff::{AdditiveGroup, Field};
     use rand::{Rng, rng};
-    use sha3::digest::typenum::assert_type;
 
     #[test]
     /// Tests that the monomial multiplication is coherent with multiplication.

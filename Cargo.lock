@@ -762,6 +762,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "34080505efa8e45a4b816c349525ebe327ceaa8559756f0356cba97ef3bf7432"
 
 [[package]]
+name = "matvecmul"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ark-crypto-primitives",
+ "ark-ff",
+ "ark-serialize",
+ "ark-std",
+ "blake3",
+ "criterion",
+ "rand 0.9.2",
+ "rand_core 0.9.3",
+ "rand_distr",
+ "rayon",
+ "sha2",
+ "sha3",
+ "spongefish",
+ "spongefish-pow",
+ "tfhe-ntt",
+ "whir",
+]
+
+[[package]]
 name = "memchr"
 version = "2.7.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1296,29 +1319,6 @@ name = "valuable"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
-
-[[package]]
-name = "veri_mat_mul"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "ark-crypto-primitives",
- "ark-ff",
- "ark-serialize",
- "ark-std",
- "blake3",
- "criterion",
- "rand 0.9.2",
- "rand_core 0.9.3",
- "rand_distr",
- "rayon",
- "sha2",
- "sha3",
- "spongefish",
- "spongefish-pow",
- "tfhe-ntt",
- "whir",
-]
 
 [[package]]
 name = "version_check"
