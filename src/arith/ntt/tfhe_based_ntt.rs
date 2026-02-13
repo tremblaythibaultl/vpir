@@ -4,7 +4,10 @@ use std::{
     sync::{Arc, OnceLock, RwLock},
 };
 
-use crate::{arith::ring::Ring, protocol::utils::tensor};
+use crate::{
+    arith::ring::Ring,
+    protocol::utils::{get_omega, tensor},
+};
 
 use ark_ff::{Field, PrimeField};
 use tfhe_ntt::prime64::Plan;
@@ -315,21 +318,13 @@ fn test_linear_ntts() {
     // These are the primitive 2d-th roots of unity that match the ones used by tfhe-ntt
     // For p = 2^64 - 2^32 + 1 (Goldilocks prime)
     let log_d = rho.len();
-    let omega = match log_d {
-        4 => F::from(64_u64),                    // d=16
-        5 => F::from(8_u64),                     // d=32
-        6 => F::from(2198989700608_u64),         // d=64
-        10 => F::from(8816101479115663336_u64),  // d=1024
-        11 => F::from(10974926054405199669_u64), // d=2048
-        12 => F::from(1206500561358145487_u64),  // d=4096
-        _ => panic!("Unsupported dimension log_d={}", log_d),
-    };
+    let omega = get_omega(log_d);
 
     // the powers of omega are precomputed for efficiency
 
     let mut powers_of_omega_1 = Vec::<Vec<F>>::with_capacity(log_d);
     for i in 0..log_d {
-        let layer_root = omega.pow([d / (1 << (i + 1))]);
+        let layer_root = omega.pow([d >> (i + 1)]);
         let mut layer_powers = vec![F::from(0u64); 1 << i];
         for j in (0..(1 << i)).rev() {
             layer_powers[j as usize] = layer_root.inverse().unwrap().pow([2 * j + 1]);
@@ -351,7 +346,7 @@ fn test_linear_ntts() {
 
     let mut powers_of_omega_2 = Vec::<Vec<F>>::with_capacity(log_d);
     for i in 0..log_d {
-        let layer_root = omega.pow([d / (1 << (i + 1))]);
+        let layer_root = omega.pow([d >> (i + 1)]);
         let mut layer_powers = vec![F::from(0u64); 1 << i];
         for j in (0..(1 << i)).rev() {
             layer_powers[j as usize] = layer_root.pow([2 * j + 1]);
