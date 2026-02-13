@@ -1,13 +1,17 @@
-use ark_ff::UniformRand;
+use ark_ff::{Field, UniformRand};
 use criterion::{BatchSize, BenchmarkId, Criterion, criterion_group, criterion_main};
 use matvecmul::{
     arith::{
         cyclotomic_ring::CyclotomicRing,
         field::{Field64, Field64_2},
         linalg::Matrix,
+        ntt::{ntt::Ntt, tfhe_based_ntt::TfheBasedNtt},
     },
     protocol::{
-        pcs::whir::Whir, prover::Prover, sumcheck::multilinear::MultilinearPolynomial,
+        pcs::whir::Whir,
+        prover::Prover,
+        sumcheck::multilinear::MultilinearPolynomial,
+        utils::{get_omega, tensor},
         verifier::Verifier,
     },
     rand::get_rng,
@@ -285,6 +289,119 @@ fn bench_verifier_computation(c: &mut Criterion) {
     group.finish();
 }
 
+fn bench_linear_ntt_vs_regular_tensor_fpr(c: &mut Criterion) {
+    let mut group = c.benchmark_group("linear_ntt_vs_regular_tensor_fpr");
+
+    // Test challenge vector - 10 elements for log_d = 10 (d=1024)
+    let rho = vec![
+        F::from(3u64),
+        F::from(4u64),
+        F::from(5u64),
+        F::from(6u64),
+        F::from(7u64),
+        F::from(8u64),
+        F::from(9u64),
+        F::from(11u64),
+        F::from(12u64),
+        F::from(14u64),
+    ];
+
+    let log_d = rho.len();
+    let d = 1 << log_d;
+
+    // These are the primitive 2d-th roots of unity that match the ones used by tfhe-ntt
+    // For p = 2^64 - 2^32 + 1 (Goldilocks prime)
+    let omega = match log_d {
+        4 => F::from(64_u64),                    // d=16
+        5 => F::from(8_u64),                     // d=32
+        6 => F::from(2198989700608_u64),         // d=64
+        10 => F::from(8816101479115663336_u64),  // d=1024
+        11 => F::from(10974926054405199669_u64), // d=2048
+        12 => F::from(1206500561358145487_u64),  // d=4096
+        _ => panic!("Unsupported dimension log_d={}", log_d),
+    };
+
+    // precompute the twists for linear_tensor_fpr
+    let mut powers_of_omega = Vec::<Vec<F>>::with_capacity(log_d);
+    for i in 0..log_d {
+        let layer_root = omega.pow([d / (1 << (i + 1))]);
+        let mut layer_powers = vec![F::from(0u64); 1 << i];
+        for j in (0..(1 << i)).rev() {
+            layer_powers[j as usize] = layer_root.inverse().unwrap().pow([2 * j + 1]);
+        }
+        powers_of_omega.push(layer_powers);
+    }
+
+    // Benchmark linear_tensor_fpr
+    group.bench_function("linear_tensor_fpr", |b| {
+        b.iter(|| TfheBasedNtt::linear_tensor_fpr(&rho, &powers_of_omega))
+    });
+
+    // Benchmark regular NTT on tensor-structured vector (scaled)
+    group.bench_function("regular_ntt_scaled_tensor", |b| {
+        b.iter(|| {
+            let tensor_rho = tensor(&rho);
+            let scaled_tensor_rho = tensor_rho
+                .iter()
+                .map(|&x| x * F::from(d).inverse().unwrap())
+                .collect::<Vec<F>>();
+
+            let mut result = TfheBasedNtt::fwd_over_field(&scaled_tensor_rho);
+            result.reverse();
+            result
+        })
+    });
+
+    group.finish();
+}
+
+fn bench_linear_ntt_vs_regular_f_tensor(c: &mut Criterion) {
+    let mut group = c.benchmark_group("linear_ntt_vs_regular_f_tensor");
+
+    // Test challenge vector - 10 elements for log_d = 10 (d=1024)
+    let rho = vec![
+        F::from(3u64),
+        F::from(4u64),
+        F::from(5u64),
+        F::from(6u64),
+        F::from(7u64),
+        F::from(8u64),
+        F::from(9u64),
+        F::from(11u64),
+        F::from(12u64),
+        F::from(14u64),
+    ];
+
+    let log_d = rho.len();
+    let d = 1 << log_d;
+
+    let omega = get_omega(log_d);
+
+    let mut powers_of_omega = Vec::<Vec<F>>::with_capacity(log_d);
+    for i in 0..log_d {
+        let layer_root = omega.pow([d / (1 << (i + 1))]);
+        let mut layer_powers = vec![F::from(0u64); 1 << i];
+        for j in (0..(1 << i)).rev() {
+            layer_powers[j as usize] = layer_root.pow([2 * j + 1]);
+        }
+        powers_of_omega.push(layer_powers);
+    }
+
+    let tensor_rho = tensor(&rho);
+
+    // Benchmark linear_f_tensor
+    group.bench_function("linear_f_tensor", |b| {
+        b.iter(|| TfheBasedNtt::linear_f_tensor(&rho, &powers_of_omega));
+    });
+
+    // Benchmark regular NTT on tensor-structured vector
+    group.bench_function("regular_ntt_tensor", |b| {
+        b.iter(|| TfheBasedNtt::fwd_over_field(&tensor_rho))
+    });
+
+    group.finish();
+}
+
 criterion_group!(
     name = benches;
     config = Criterion::default().sample_size(10);
@@ -294,7 +411,9 @@ criterion_group!(
         // bench_prover_computation,
         // bench_prover_computation_without_pcs,
         // bench_result_decryption,
-        bench_verifier_computation,
+        // bench_verifier_computation,
+        bench_linear_ntt_vs_regular_tensor_fpr,
+        bench_linear_ntt_vs_regular_f_tensor,
 );
 
 criterion_main!(benches);

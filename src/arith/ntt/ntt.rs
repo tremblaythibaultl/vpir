@@ -9,4 +9,6 @@ pub trait Ntt {
     // TODO: remove this
     fn fwd_over_field<F: Field>(poly: &[F]) -> Vec<F>;
     fn inv_over_field<F: Field>(poly: &[F]) -> Vec<F>;
+    fn linear_tensor_fpr<F: Field>(poly: &[F], powers_of_omega: &Vec<Vec<F>>) -> Vec<F>;
+    fn linear_f_tensor<F: Field>(poly: &[F], powers_of_omega: &Vec<Vec<F>>) -> Vec<F>;
 }

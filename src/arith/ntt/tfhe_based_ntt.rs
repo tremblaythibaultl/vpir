@@ -4,6 +4,8 @@ use std::{
     sync::{Arc, OnceLock, RwLock},
 };
 
+use crate::{arith::ring::Ring, protocol::utils::tensor};
+
 use ark_ff::{Field, PrimeField};
 use tfhe_ntt::prime64::Plan;
 use whir::poly_utils::coeffs;
@@ -248,17 +250,134 @@ impl Ntt for TfheBasedNtt {
 
         res_over_f
     }
+
+    fn linear_tensor_fpr<F: Field>(chal: &[F], powers_of_omega: &Vec<Vec<F>>) -> Vec<F> {
+        let d = 1 << chal.len() as u64;
+
+        let mut tab = vec![F::ZERO; d as usize];
+        tab[0] = F::ONE;
+
+        for i in 0..chal.len() as usize {
+            for j in (0..(1 << i)).rev() {
+                let power_of_omega = powers_of_omega[i][j as usize];
+                let old_val = tab[j as usize];
+                tab[(j + (1 << i)) as usize] =
+                    old_val * ((F::one() - chal[i]) - chal[i] * power_of_omega);
+                tab[j as usize] = old_val * (F::one() - chal[i] + chal[i] * power_of_omega);
+            }
+        }
+        let d_inv = F::from(d).inverse().unwrap();
+        tab.iter_mut().for_each(|x| *x *= d_inv);
+
+        tab
+    }
+
+    fn linear_f_tensor<F: Field>(chal: &[F], powers_of_omega: &Vec<Vec<F>>) -> Vec<F> {
+        let d = 1 << chal.len();
+
+        let mut tab = vec![F::ZERO; d as usize];
+        tab[0] = F::ONE;
+
+        for i in 0..chal.len() as usize {
+            for j in (0..(1 << i)).rev() {
+                let power_of_omega = powers_of_omega[i][j as usize];
+
+                tab[(j + (1 << i)) as usize] =
+                    tab[j as usize] * ((F::one() - chal[i]) - chal[i] * power_of_omega);
+                tab[j as usize] = tab[j as usize] * (F::one() - chal[i] + chal[i] * power_of_omega);
+            }
+        }
+
+        tab
+    }
 }
 
 #[test]
-fn test_ntt_fwd() {
-    const D: usize = 1 << 6;
+fn test_linear_ntts() {
+    type F = Field64;
+    let rho = vec![
+        F::from(3u64),
+        F::from(4u64),
+        F::from(5u64),
+        F::from(6u64),
+        F::from(7u64),
+        F::from(8u64),
+        F::from(9u64),
+        F::from(11u64),
+        F::from(12u64),
+        F::from(14u64),
+    ];
 
-    let coeffs = (1..=D)
-        .map(|i| Field64::from(i as u64))
-        .collect::<Vec<Field64>>();
+    let d = 1024;
 
-    TfheBasedNtt::fwd::<Field64>(&coeffs);
-    // let elt = CyclotomicRing::<D, Field64>::from_coeffs(&coeffs);
-    // let crt = elt.ntt_fwd();
+    let tensor_rho = tensor(&rho);
+
+    // These are the primitive 2d-th roots of unity that match the ones used by tfhe-ntt
+    // For p = 2^64 - 2^32 + 1 (Goldilocks prime)
+    let log_d = rho.len();
+    let omega = match log_d {
+        4 => F::from(64_u64),                    // d=16
+        5 => F::from(8_u64),                     // d=32
+        6 => F::from(2198989700608_u64),         // d=64
+        10 => F::from(8816101479115663336_u64),  // d=1024
+        11 => F::from(10974926054405199669_u64), // d=2048
+        12 => F::from(1206500561358145487_u64),  // d=4096
+        _ => panic!("Unsupported dimension log_d={}", log_d),
+    };
+
+    // the powers of omega are precomputed for efficiency
+
+    let mut powers_of_omega_1 = Vec::<Vec<F>>::with_capacity(log_d);
+    for i in 0..log_d {
+        let layer_root = omega.pow([d / (1 << (i + 1))]);
+        let mut layer_powers = vec![F::from(0u64); 1 << i];
+        for j in (0..(1 << i)).rev() {
+            layer_powers[j as usize] = layer_root.inverse().unwrap().pow([2 * j + 1]);
+        }
+        powers_of_omega_1.push(layer_powers);
+    }
+
+    let a = TfheBasedNtt::linear_tensor_fpr(&rho, &powers_of_omega_1);
+
+    let scaled_tensor_rho = tensor_rho
+        .iter()
+        .map(|&x| x * F::from(d).inverse().unwrap())
+        .collect::<Vec<F>>();
+
+    let mut fwd_scaled_tensor_rho = TfheBasedNtt::fwd_over_field(&scaled_tensor_rho);
+    fwd_scaled_tensor_rho.reverse();
+
+    assert_eq!(a, fwd_scaled_tensor_rho);
+
+    let mut powers_of_omega_2 = Vec::<Vec<F>>::with_capacity(log_d);
+    for i in 0..log_d {
+        let layer_root = omega.pow([d / (1 << (i + 1))]);
+        let mut layer_powers = vec![F::from(0u64); 1 << i];
+        for j in (0..(1 << i)).rev() {
+            layer_powers[j as usize] = layer_root.pow([2 * j + 1]);
+        }
+        powers_of_omega_2.push(layer_powers);
+    }
+
+    let b = TfheBasedNtt::linear_f_tensor(&rho, &powers_of_omega_2);
+    let fwd_tensor_rho = TfheBasedNtt::fwd_over_field(&tensor_rho);
+
+    assert_eq!(b, fwd_tensor_rho);
+}
+
+#[test]
+fn test_tfhe_ntt_omega() {
+    type F = Field64;
+
+    for log_d in [4_usize, 5, 6, 10, 11, 12] {
+        let d = 1 << log_d;
+
+        let mut poly = vec![F::from(0_u64); d];
+        poly[1] = F::from(1_u64);
+
+        let ntt_result = TfheBasedNtt::fwd::<F>(&poly);
+
+        println!("\nd = {} (log_d = {}):", d, log_d);
+        println!("  Inferred omega (2d-th root): {:?}", ntt_result[0]);
+    }
 }

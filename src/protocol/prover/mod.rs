@@ -166,10 +166,10 @@ fn compute_c_mle<const D: usize, F: Field>(
     c: &Vec<RLWE<CyclotomicRing<D, F::BasePrimeField>>>,
     num_vars: usize,
 ) -> MultilinearPolynomial<F> {
-    // consider only body for now
     let c_crt_mle_evals = c
         .iter()
         .flat_map(|ct| {
+            // consider only body for now
             ct.get_ring_element(1)
                 .unwrap()
                 .coeffs

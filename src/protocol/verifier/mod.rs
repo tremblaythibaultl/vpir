@@ -101,6 +101,7 @@ where
             .iter()
             .enumerate()
             .map(|(i, ct)| {
+                // consider only body for now
                 ct.get_ring_element(1)
                     .unwrap()
                     .coeffs
@@ -150,6 +151,7 @@ where
             .iter()
             .enumerate()
             .map(|(i, ct)| {
+                // consider only body for now
                 ct.get_ring_element(1)
                     .unwrap()
                     .coeffs

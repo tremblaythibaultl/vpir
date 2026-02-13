@@ -2,7 +2,7 @@ use ark_ff::Field;
 
 use crate::{
     arith::{
-        field::Field7,
+        field::{Field7, Field64},
         ntt::{ntt::Ntt, tfhe_based_ntt::TfheBasedNtt},
     },
     protocol::sumcheck::multilinear::MultilinearPolynomial,
@@ -100,6 +100,20 @@ pub fn compute_fpr_mle_partial_eval<const D: usize, F: Field>(
     }
 
     MultilinearPolynomial::new(mle_evals, D.ilog2() as usize)
+}
+
+// returns the primitive 2d-th root of unity used by tfhe-ntt.
+// see `tfhe_based_ntt::test_tfhe_ntt_omega()` for how these were computed.
+pub fn get_omega(log_d: usize) -> Field64 {
+    match log_d {
+        4 => Field64::from(64_u64),                    // d=16
+        5 => Field64::from(8_u64),                     // d=32
+        6 => Field64::from(2198989700608_u64),         // d=64
+        10 => Field64::from(8816101479115663336_u64),  // d=1024
+        11 => Field64::from(10974926054405199669_u64), // d=2048
+        12 => Field64::from(1206500561358145487_u64),  // d=4096
+        _ => panic!("Unsupported dimension log_d={}", log_d),
+    }
 }
 
 #[test]
