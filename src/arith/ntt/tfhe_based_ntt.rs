@@ -265,7 +265,7 @@ impl Ntt for TfheBasedNtt {
                 let power_of_omega = powers_of_omega[i][j as usize];
                 let old_val = tab[j as usize];
                 tab[(j + (1 << i)) as usize] =
-                    old_val * ((F::one() - chal[i]) - chal[i] * power_of_omega);
+                    old_val * (F::one() - chal[i] - chal[i] * power_of_omega);
                 tab[j as usize] = old_val * (F::one() - chal[i] + chal[i] * power_of_omega);
             }
         }

@@ -341,10 +341,8 @@ fn bench_linear_ntt_vs_regular_tensor_fpr(c: &mut Criterion) {
     group.bench_function("regular_ntt_scaled_tensor", |b| {
         b.iter(|| {
             let tensor_rho = tensor(&rho);
-            let scaled_tensor_rho = tensor_rho
-                .iter()
-                .map(|&x| x * F::from(d).inverse().unwrap())
-                .collect::<Vec<F>>();
+            let inv = F::from(d).inverse().unwrap();
+            let scaled_tensor_rho = tensor_rho.iter().map(|&x| x * inv).collect::<Vec<F>>();
 
             let mut result = TfheBasedNtt::fwd_over_field(&scaled_tensor_rho);
             result.reverse();

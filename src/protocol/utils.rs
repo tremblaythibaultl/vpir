@@ -77,43 +77,61 @@ pub fn tensor<F: Field>(r: &[F]) -> Vec<F> {
 pub fn compute_f_mle_partial_eval<const D: usize, F: Field>(
     sigma_inner: &[F],
 ) -> MultilinearPolynomial<F> {
-    let tensor_sigma_inner = tensor(sigma_inner);
+    let log_d = D.ilog2() as usize;
+    let omega: F = F::from(get_omega_u64(log_d));
 
-    let mle_evals = TfheBasedNtt::fwd_over_field(&tensor_sigma_inner);
+    let mut powers_of_omega = Vec::<Vec<F>>::with_capacity(log_d);
+    for i in 0..log_d {
+        let layer_root = omega.pow([(D as u64) >> (i + 1)]);
+        let mut layer_powers = vec![F::ZERO; 1 << i];
+        for j in (0..(1usize << i)).rev() {
+            layer_powers[j] = layer_root.pow([2 * j as u64 + 1]);
+        }
+        powers_of_omega.push(layer_powers);
+    }
 
-    MultilinearPolynomial::new(mle_evals, D.ilog2() as usize)
+    let mle_evals = TfheBasedNtt::linear_f_tensor(sigma_inner, &powers_of_omega);
+    MultilinearPolynomial::new(mle_evals, log_d)
 }
 
 pub fn compute_fpr_mle_partial_eval<const D: usize, F: Field>(
     rho_inner: &[F],
 ) -> MultilinearPolynomial<F> {
-    let tensor_rho_inner = tensor(rho_inner);
+    let log_d = D.ilog2() as usize;
+    let omega: F = F::from(get_omega_u64(log_d));
 
-    let mut mle_evals = TfheBasedNtt::fwd_over_field(&tensor_rho_inner);
-    // conjugate the resulting CRT slots, as premultiplying on F' is the same as postmultiplying on F composed with conjugation
-    mle_evals.reverse();
-
-    // scale by D^{-1} mod p
-    let d_inv = F::from(D as u64).inverse().unwrap();
-    for eval in mle_evals.iter_mut() {
-        *eval = eval.mul(&d_inv);
+    let mut powers_of_omega = Vec::<Vec<F>>::with_capacity(log_d);
+    for i in 0..log_d {
+        let layer_root = omega.pow([(D as u64) >> (i + 1)]);
+        let layer_root_inv = layer_root.inverse().unwrap();
+        let mut layer_powers = vec![F::ZERO; 1 << i];
+        for j in (0..(1usize << i)).rev() {
+            layer_powers[j] = layer_root_inv.pow([2 * j as u64 + 1]);
+        }
+        powers_of_omega.push(layer_powers);
     }
 
-    MultilinearPolynomial::new(mle_evals, D.ilog2() as usize)
+    let mle_evals = TfheBasedNtt::linear_tensor_fpr(rho_inner, &powers_of_omega);
+    MultilinearPolynomial::new(mle_evals, log_d)
 }
 
-// returns the primitive 2d-th root of unity used by tfhe-ntt.
+// returns the raw u64 value of the primitive 2d-th root of unity used by tfhe-ntt.
 // see `tfhe_based_ntt::test_tfhe_ntt_omega()` for how these were computed.
-pub fn get_omega(log_d: usize) -> Field64 {
+pub fn get_omega_u64(log_d: usize) -> u64 {
     match log_d {
-        4 => Field64::from(64_u64),                    // d=16
-        5 => Field64::from(8_u64),                     // d=32
-        6 => Field64::from(2198989700608_u64),         // d=64
-        10 => Field64::from(8816101479115663336_u64),  // d=1024
-        11 => Field64::from(10974926054405199669_u64), // d=2048
-        12 => Field64::from(1206500561358145487_u64),  // d=4096
+        4 => 64_u64,                    // d=16
+        5 => 8_u64,                     // d=32
+        6 => 2198989700608_u64,         // d=64
+        10 => 8816101479115663336_u64,  // d=1024
+        11 => 10974926054405199669_u64, // d=2048
+        12 => 1206500561358145487_u64,  // d=4096
         _ => panic!("Unsupported dimension log_d={}", log_d),
     }
+}
+
+// returns the primitive 2d-th root of unity used by tfhe-ntt as a Field64 element.
+pub fn get_omega(log_d: usize) -> Field64 {
+    Field64::from(get_omega_u64(log_d))
 }
 
 #[test]
