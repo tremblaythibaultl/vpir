@@ -108,14 +108,31 @@ where
 
         let sc1_num_vars = (D * m_rq.width()).ilog2() as usize; // first sumcheck has log n + log D free variables
 
-        let c_mle = compute_c_mle::<D, F>(c, sc1_num_vars);
+        // assumes RLWE rank is 1
+        let c_batched = c
+            .par_iter()
+            .map(|ct| {
+                ct.get_ring_element(0)
+                    .unwrap()
+                    .coeffs
+                    .iter()
+                    .zip(ct.get_ring_element(1).unwrap().coeffs.iter())
+                    .map(|(c0, c1)| {
+                        beta[0].mul_by_base_prime_field(&c0) + beta[1].mul_by_base_prime_field(&c1)
+                    })
+                    .collect::<Vec<F>>()
+            })
+            .flatten()
+            .collect::<Vec<F>>();
+
+        let c_batched_mle = MultilinearPolynomial::new(c_batched, sc1_num_vars);
 
         let (N_mle_partially_evaluated, row_lin_comb) =
             compute_n_mle_partial_eval::<D, F>(m_rq_crt, rho_outer, rho_inner);
 
         // TODO: figure out commitment logic
 
-        let mut sc1_mles = vec![c_mle, N_mle_partially_evaluated];
+        let mut sc1_mles = vec![c_batched_mle, N_mle_partially_evaluated];
 
         let sc1_claim = sum_over_boolean_hypercube(&sc1_mles);
 
@@ -160,26 +177,6 @@ where
             m_crt_mle_proof,
         }
     }
-}
-
-fn compute_c_mle<const D: usize, F: Field>(
-    c: &Vec<RLWE<CyclotomicRing<D, F::BasePrimeField>>>,
-    num_vars: usize,
-) -> MultilinearPolynomial<F> {
-    let c_crt_mle_evals = c
-        .iter()
-        .flat_map(|ct| {
-            // consider only body for now
-            ct.get_ring_element(1)
-                .unwrap()
-                .coeffs
-                .iter()
-                .map(|slot| F::from_base_prime_field(*slot))
-                .collect::<Vec<F>>()
-        })
-        .collect::<Vec<F>>();
-
-    MultilinearPolynomial::new(c_crt_mle_evals, num_vars)
 }
 
 fn compute_n_mle_partial_eval<const D: usize, F: Field>(

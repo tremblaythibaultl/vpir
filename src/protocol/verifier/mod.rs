@@ -96,20 +96,10 @@ where
         // compute c_prime(rho_1)
         let tensor_rho = tensor(&rho);
 
-        let c_prime_eval = proof
-            .c_prime
+        let c_prime_batched_eval = c_prime_batched
             .iter()
-            .enumerate()
-            .map(|(i, ct)| {
-                // consider only body for now
-                ct.get_ring_element(1)
-                    .unwrap()
-                    .coeffs
-                    .iter()
-                    .zip(&tensor_rho[D * i..D * (i + 1)])
-                    .map(|(c, r)| r.mul_by_base_prime_field(c))
-                    .sum::<F>()
-            })
+            .zip(&tensor_rho)
+            .map(|(c, r)| *r * c)
             .sum::<F>();
 
         let (sc2_original_claim, sc2_final_claim, tau) = proof
@@ -147,27 +137,35 @@ where
             return Err(());
         }
 
-        let c_eval = c
-            .iter()
-            .enumerate()
-            .map(|(i, ct)| {
-                // consider only body for now
-                ct.get_ring_element(1)
+        // assumes RLWE rank is 1
+        let c_batched = c
+            .par_iter()
+            .map(|ct| {
+                ct.get_ring_element(0)
                     .unwrap()
                     .coeffs
                     .iter()
-                    .zip(&tensor_sigma[D * i..D * (i + 1)])
-                    .map(|(c, r)| r.mul_by_base_prime_field(c))
-                    .sum::<F>()
+                    .zip(ct.get_ring_element(1).unwrap().coeffs.iter())
+                    .map(|(c0, c1)| {
+                        beta[0].mul_by_base_prime_field(&c0) + beta[1].mul_by_base_prime_field(&c1)
+                    })
+                    .collect::<Vec<F>>()
             })
+            .flatten()
+            .collect::<Vec<F>>();
+
+        let c_batched_eval = c_batched
+            .iter()
+            .zip(&tensor_sigma)
+            .map(|(c, r)| *r * c)
             .sum::<F>();
 
-        let main_sumcheck_test = sc2_original_claim * c_eval;
+        let main_sumcheck_test = sc2_original_claim * c_batched_eval;
 
-        if c_prime_eval != sc1_original_claim {
+        if c_prime_batched_eval != sc1_original_claim {
             println!(
-                "c_prime_eval: {:?}, sc1_original_claim: {:?}",
-                c_prime_eval, sc1_original_claim
+                "c_prime_batched_eval: {:?}, sc1_original_claim: {:?}",
+                c_prime_batched_eval, sc1_original_claim
             );
             return Err(());
         }
