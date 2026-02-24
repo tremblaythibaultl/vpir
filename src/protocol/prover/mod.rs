@@ -74,11 +74,12 @@ where
         transcript.absorb_bytes_par(&c_bytes_to_absorb);
 
         // scaling factor for the mask/body elements
-        let mut beta = transcript.squeeze(1);
-        beta.push(beta[0] * beta[0]); // beta^2 - assumes RLWE rank is 1
+        let beta = transcript.squeeze(1);
+        // beta.push(beta[0] * beta[0]); // beta^2 - assumes RLWE rank is 1
 
         let c_prime = m_rq.mat_rlwe_vec_mul(&c);
 
+        // assumes RLWE rank is 1
         let c_prime_batched = c_prime
             .par_iter()
             .map(|ct| {
@@ -86,10 +87,7 @@ where
                     .unwrap()
                     .coeffs
                     .iter()
-                    .zip(ct.get_ring_element(1).unwrap().coeffs.iter())
-                    .map(|(c0, c1)| {
-                        beta[0].mul_by_base_prime_field(&c0) + beta[1].mul_by_base_prime_field(&c1)
-                    })
+                    .map(|c0| beta[0].mul_by_base_prime_field(c0))
                     .collect::<Vec<F>>()
             })
             .flatten()
@@ -116,10 +114,7 @@ where
                     .unwrap()
                     .coeffs
                     .iter()
-                    .zip(ct.get_ring_element(1).unwrap().coeffs.iter())
-                    .map(|(c0, c1)| {
-                        beta[0].mul_by_base_prime_field(&c0) + beta[1].mul_by_base_prime_field(&c1)
-                    })
+                    .map(|c0| beta[0].mul_by_base_prime_field(c0))
                     .collect::<Vec<F>>()
             })
             .flatten()
