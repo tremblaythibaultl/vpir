@@ -33,6 +33,10 @@ impl<F: Field> SumCheckProof<F> {
             // verify degree
             assert!(self.polys[i].coeffs().len() <= max_degree + 1);
 
+            for c in self.polys[i].coeffs().iter() {
+                transcript.absorb(c);
+            }
+
             let challenge = transcript.squeeze(1)[0];
 
             let zero_one_eval =
@@ -131,9 +135,17 @@ pub fn prove<F: Field>(
             },
         );
 
-        round_polys.push(UnivariatePolynomial::new_from_eval_points(
-            round_poly_evaluations,
-        ));
+        // for eval in round_poly_evaluations.iter() {
+        //     transcript.absorb(eval);
+        // }
+
+        let round_poly = UnivariatePolynomial::new_from_eval_points(round_poly_evaluations);
+
+        for c in round_poly.coeffs().iter() {
+            transcript.absorb(c);
+        }
+
+        round_polys.push(round_poly);
 
         let random_challenge = transcript.squeeze(1)[0];
 
