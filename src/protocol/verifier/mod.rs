@@ -13,6 +13,7 @@ use crate::{
     rlwe::RLWE,
 };
 use ark_ff::{FftField, Field};
+use ark_serialize::CanonicalSerialize;
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 
 pub struct Verifier<const D: usize, F: Field> {
@@ -55,31 +56,26 @@ where
         }
         transcript.absorb_bytes_par(&c_bytes_to_absorb);
 
-        let beta = transcript.squeeze(1);
+        // scaling factor for the mask elements
+        // let beta = transcript.squeeze(1);
         // beta.push(beta[0] * beta[0]); // beta^2 - assumes RLWE rank is 1
 
-        let c_prime_batched = proof
-            .c_prime
-            .par_iter()
-            .map(|ct| {
-                ct.get_ring_element(0)
-                    .unwrap()
-                    .coeffs
-                    .iter()
-                    // .zip(ct.get_ring_element(1).unwrap().coeffs.iter())
-                    .map(|c0| beta[0].mul_by_base_prime_field(c0))
-                    .collect::<Vec<F>>()
-            })
-            .flatten()
-            .collect::<Vec<F>>();
+        // scaling factor for the mask/body elements
+        // let delta = transcript.squeeze(1)[0];
 
-        let mut c_prime_batched_bytes_to_absorb = vec![];
-        for c_prime_batched_i in c_prime_batched.iter() {
-            c_prime_batched_i
-                .serialize_uncompressed(&mut c_prime_batched_bytes_to_absorb)
+        let mut c_prime_bytes_to_absorb = vec![];
+        for a_prime_i in proof.a_prime.iter() {
+            a_prime_i
+                .serialize_uncompressed(&mut c_prime_bytes_to_absorb)
                 .unwrap();
         }
-        transcript.absorb_bytes_par(&c_prime_batched_bytes_to_absorb);
+
+        for b_prime_i in proof.b_prime.iter() {
+            b_prime_i
+                .serialize_uncompressed(&mut c_prime_bytes_to_absorb)
+                .unwrap();
+        }
+        transcript.absorb_bytes_par(&c_prime_bytes_to_absorb);
 
         let rho = transcript.squeeze((D * m_rq.height()).ilog2() as usize);
 
@@ -91,13 +87,43 @@ where
             .verify(sc1_num_vars, 2, transcript)
             .map_err(|_| ())?;
 
-        // compute c_prime(rho_1)
+        // compute a_prime(rho) and b_prime(rho_outer)
+        let (rho_outer, rho_inner) = rho.split_at(m_rq.height().ilog2() as usize);
         let tensor_rho = tensor(&rho);
+        let tensor_rho_outer = tensor(&rho_outer);
 
-        let c_prime_batched_eval = c_prime_batched
+        // let c_prime_batched_eval = c_prime_batched
+        //     .iter()
+        //     .zip(&tensor_rho)
+        //     .map(|(c, r)| *r * c)
+        //     .sum::<F>();
+
+        println!(
+            "a_prime len: {}, tensor_rho len: {}",
+            proof.a_prime.len(),
+            tensor_rho.len()
+        );
+
+        let a_prime_eval = proof
+            .a_prime
             .iter()
             .zip(&tensor_rho)
-            .map(|(c, r)| *r * c)
+            .map(|(a, r)| r.mul_by_base_prime_field(a))
+            .sum::<F>();
+
+        println!("a_prime_eval: {:?}", a_prime_eval);
+
+        println!(
+            "b_prime len: {}, tensor_rho_outer len: {}",
+            proof.b_prime.len(),
+            tensor_rho_outer.len()
+        );
+
+        let b_prime_eval = proof
+            .b_prime
+            .iter()
+            .zip(&tensor_rho_outer)
+            .map(|(b, r)| r.mul_by_base_prime_field(b))
             .sum::<F>();
 
         let (sc2_original_claim, sc2_final_claim, tau) = proof
@@ -105,7 +131,6 @@ where
             .verify(sc2_num_vars, 3, transcript)
             .map_err(|_| ())?;
 
-        let (_, rho_inner) = rho.split_at(m_rq.height().ilog2() as usize);
         let (_, sigma_inner) = sigma.split_at(m_rq.width().ilog2() as usize);
 
         let tensor_sigma = tensor(&sigma);
@@ -136,26 +161,52 @@ where
         }
 
         // assumes RLWE rank is 1
-        let c_batched = c
-            .par_iter()
-            .map(|ct| {
+        // let c_batched = c
+        //     .par_iter()
+        //     .map(|ct| {
+        //         ct.get_ring_element(0)
+        //             .unwrap()
+        //             .coeffs
+        //             .iter()
+        //             .map(|c0| beta[0].mul_by_base_prime_field(c0))
+        //             .collect::<Vec<F>>()
+        //     })
+        //     .flatten()
+        //     .collect::<Vec<F>>();
+
+        let a = c
+            .iter()
+            .flat_map(|ct| {
                 ct.get_ring_element(0)
                     .unwrap()
                     .coeffs
                     .iter()
-                    .map(|c0| beta[0].mul_by_base_prime_field(c0))
-                    .collect::<Vec<F>>()
+                    .map(|c| F::from_base_prime_field(*c))
             })
-            .flatten()
             .collect::<Vec<F>>();
 
-        let c_batched_eval = c_batched
+        let b = c
             .iter()
-            .zip(&tensor_sigma)
-            .map(|(c, r)| *r * c)
-            .sum::<F>();
+            .flat_map(|ct| {
+                ct.get_ring_element(1)
+                    .unwrap()
+                    .coeffs
+                    .iter()
+                    .map(|c| F::from_base_prime_field(*c))
+            })
+            .collect::<Vec<F>>();
+
+        // let c_batched = a
+        //     .iter()
+        //     .zip(b.iter())
+        //     .map(|(a_i, b_i)| *b_i * delta * a_i)
+        //     .collect::<Vec<F>>();
+
+        let c_batched_eval = a.iter().zip(&tensor_sigma).map(|(c, r)| *r * c).sum::<F>();
 
         let main_sumcheck_test = sc2_original_claim * c_batched_eval;
+
+        let c_prime_batched_eval = a_prime_eval; //b_prime_eval + delta * a_prime_eval;
 
         if c_prime_batched_eval != sc1_original_claim {
             println!(

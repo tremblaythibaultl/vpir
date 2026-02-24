@@ -2,6 +2,8 @@ fn main() {}
 
 #[cfg(test)]
 mod test {
+    use std::ops::Neg;
+
     use ark_ff::PrimeField;
     use matvecmul::{
         arith::{
@@ -10,7 +12,7 @@ mod test {
             linalg::Matrix,
         },
         protocol::{prover::Prover, verifier::Verifier},
-        rlwe::{encrypt, rlwe_decrypt},
+        rlwe::{LWE, encrypt, lwe_decrypt, rlwe_decrypt},
     };
 
     #[test]
@@ -59,11 +61,25 @@ mod test {
 
         let proof = Prover::<D, F2>::prove(&m_rq, &m_rq_crt, &mut transcript, &c, true);
 
-        let res = &proof
-            .c_prime
-            .iter()
-            .map(|c| rlwe_decrypt::<D, P, F>(&sk, c)[0])
-            .collect::<Vec<_>>();
+        let res = proof
+            .a_prime
+            .chunks(D)
+            .zip(proof.b_prime.iter())
+            .map(|(a, b)| {
+                let mut reordered_a = Vec::<F>::with_capacity(D);
+                reordered_a.push(a[0]);
+                a.iter()
+                    .skip(1)
+                    .rev()
+                    .for_each(|a_i| reordered_a.push(a_i.neg()));
+
+                let lwe = LWE {
+                    mask: reordered_a,
+                    body: *b,
+                };
+                lwe_decrypt::<D, P, F>(&sk[0].coeffs, &lwe)
+            })
+            .collect::<Vec<F>>();
 
         // assert correctness of the protocol
         assert_eq!(m_v, *res);

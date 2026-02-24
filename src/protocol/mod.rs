@@ -15,7 +15,8 @@ pub mod verifier;
 
 #[derive(Clone)]
 pub struct Proof<const D: usize, F: Field> {
-    pub c_prime: Vec<RLWE<CyclotomicRing<D, F::BasePrimeField>>>,
+    pub a_prime: Vec<F::BasePrimeField>,
+    pub b_prime: Vec<F::BasePrimeField>,
     pub sc1_proof: SumCheckProof<F>,
     pub sc2_proof: SumCheckProof<F>,
     pub m_crt_mle_proof: Option<F>,

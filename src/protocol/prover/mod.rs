@@ -1,6 +1,7 @@
 use std::{marker::PhantomData, ops::Mul};
 
-use ark_ff::{FftField, Field};
+use ark_ff::{FftField, Field, PrimeField};
+use ark_serialize::CanonicalSerialize;
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 
 use crate::{
@@ -73,33 +74,42 @@ where
         }
         transcript.absorb_bytes_par(&c_bytes_to_absorb);
 
-        // scaling factor for the mask/body elements
-        let beta = transcript.squeeze(1);
+        // scaling factor for the mask elements
+        // let beta = transcript.squeeze(1);
         // beta.push(beta[0] * beta[0]); // beta^2 - assumes RLWE rank is 1
+
+        // scaling factor for the mask/body elements
+        // let delta = transcript.squeeze(1)[0];
 
         let c_prime = m_rq.mat_rlwe_vec_mul(&c);
 
         // assumes RLWE rank is 1
-        let c_prime_batched = c_prime
+        // TODO: can remove clone here by taking (moving) mask vector
+        let a_prime = c_prime
             .par_iter()
-            .map(|ct| {
-                ct.get_ring_element(0)
-                    .unwrap()
-                    .coeffs
-                    .iter()
-                    .map(|c0| beta[0].mul_by_base_prime_field(c0))
-                    .collect::<Vec<F>>()
-            })
+            .map(|ct| ct.get_ring_element(0).unwrap().coeffs.clone())
             .flatten()
-            .collect::<Vec<F>>();
+            .collect::<Vec<F::BasePrimeField>>();
 
-        let mut c_prime_batched_bytes_to_absorb = vec![];
-        for c_prime_batched_i in c_prime_batched.iter() {
-            c_prime_batched_i
-                .serialize_uncompressed(&mut c_prime_batched_bytes_to_absorb)
+        // only retrieve first coefficient of the body of the result (sample extraction)
+        let b_prime = c_prime
+            .par_iter()
+            .map(|ct| ct.get_ring_element(1).unwrap().coeffs[0])
+            .collect::<Vec<F::BasePrimeField>>();
+
+        let mut c_prime_bytes_to_absorb = vec![];
+        for a_prime_i in a_prime.iter() {
+            a_prime_i
+                .serialize_uncompressed(&mut c_prime_bytes_to_absorb)
                 .unwrap();
         }
-        transcript.absorb_bytes_par(&c_prime_batched_bytes_to_absorb);
+        for b_prime_i in b_prime.iter() {
+            b_prime_i
+                .serialize_uncompressed(&mut c_prime_bytes_to_absorb)
+                .unwrap();
+        }
+
+        transcript.absorb_bytes_par(&c_prime_bytes_to_absorb);
 
         let rho = transcript.squeeze((D * m_rq.height()).ilog2() as usize);
         let (rho_outer, rho_inner) = rho.split_at(m_rq.height().ilog2() as usize);
@@ -107,27 +117,55 @@ where
         let sc1_num_vars = (D * m_rq.width()).ilog2() as usize; // first sumcheck has log n + log D free variables
 
         // assumes RLWE rank is 1
-        let c_batched = c
-            .par_iter()
-            .map(|ct| {
+        // let c_batched = c
+        //     .par_iter()
+        //     .map(|ct| {
+        //         ct.get_ring_element(0)
+        //             .unwrap()
+        //             .coeffs
+        //             .iter()
+        //             .map(|c0| beta[0].mul_by_base_prime_field(c0))
+        //             .collect::<Vec<F>>()
+        //     })
+        //     .flatten()
+        //     .collect::<Vec<F>>();
+
+        let a_mle_evals = c
+            .iter()
+            .flat_map(|ct| {
                 ct.get_ring_element(0)
                     .unwrap()
                     .coeffs
                     .iter()
-                    .map(|c0| beta[0].mul_by_base_prime_field(c0))
-                    .collect::<Vec<F>>()
+                    .map(|c| F::from_base_prime_field(*c))
             })
-            .flatten()
             .collect::<Vec<F>>();
 
-        let c_batched_mle = MultilinearPolynomial::new(c_batched, sc1_num_vars);
+        let b_mle_evals = c
+            .iter()
+            .flat_map(|ct| {
+                ct.get_ring_element(1)
+                    .unwrap()
+                    .coeffs
+                    .iter()
+                    .map(|c| F::from_base_prime_field(*c))
+            })
+            .collect::<Vec<F>>();
+
+        // let c_mle_evals = a_mle_evals
+        //     .iter()
+        //     .zip(b_mle_evals.iter())
+        //     .map(|(a, b)| *b + delta * a)
+        //     .collect::<Vec<F>>();
+
+        let c_mle = MultilinearPolynomial::new(a_mle_evals, sc1_num_vars);
 
         let (N_mle_partially_evaluated, row_lin_comb) =
             compute_n_mle_partial_eval::<D, F>(m_rq_crt, rho_outer, rho_inner);
 
         // TODO: figure out commitment logic
 
-        let mut sc1_mles = vec![c_batched_mle, N_mle_partially_evaluated];
+        let mut sc1_mles = vec![c_mle, N_mle_partially_evaluated];
 
         let sc1_claim = sum_over_boolean_hypercube(&sc1_mles);
 
@@ -166,7 +204,8 @@ where
         };
 
         Proof {
-            c_prime,
+            a_prime,
+            b_prime,
             sc1_proof,
             sc2_proof,
             m_crt_mle_proof,
@@ -178,6 +217,7 @@ fn compute_n_mle_partial_eval<const D: usize, F: Field>(
     m_rq_crt: &Matrix<F::BasePrimeField>,
     rho_outer: &[F],
     rho_inner: &[F],
+    // delta: F,
 ) -> (MultilinearPolynomial<F>, Vec<F>) {
     // the first step is to compress all the block rows of N into a single block row.
     // This can be done efficiently in the CRT representation - each ring element is randomly linearly combined using the outer part of rho_1.
@@ -186,6 +226,8 @@ fn compute_n_mle_partial_eval<const D: usize, F: Field>(
     let tensor_rho_outer = tensor(rho_outer);
     let tensor_rho_inner = tensor(rho_inner);
     let tensor_rho_inner_crt = TfheBasedNtt::fwd_over_field::<F>(&tensor_rho_inner);
+    let tensor_zero = tensor(&vec![F::zero(); rho_inner.len()]);
+    let tensor_zero_crt = TfheBasedNtt::fwd_over_field::<F>(&tensor_zero);
 
     let row_lin_comb = m_rq_crt
         .data
@@ -210,7 +252,7 @@ fn compute_n_mle_partial_eval<const D: usize, F: Field>(
         });
     // now pointwise multiply the conjugate of each block by the corresponding ring element associated to rho_inner
     // this is done by reversing the order of the slots (conjugating the ring element represented by the block) and then multiplying pointwise by rho_inner
-    let partial_evals = row_lin_comb
+    let partial_evals_mask = row_lin_comb
         .clone()
         .chunks(D)
         .flat_map(|elt_crt| {
@@ -224,8 +266,32 @@ fn compute_n_mle_partial_eval<const D: usize, F: Field>(
         })
         .collect::<Vec<F>>();
 
+    // TODO: tensor 0 is [1, 0, 0, ..., 0]
+    // and its crt is [1, 1, 1, ..., 1]
+    // hence the following may be optimized.
+
+    // let partial_evals_body = row_lin_comb
+    //     .clone()
+    //     .chunks(D)
+    //     .flat_map(|elt_crt| {
+    //         let a = elt_crt
+    //             .iter()
+    //             .rev()
+    //             .zip(tensor_zero_crt.iter())
+    //             .map(|(slot, z)| z.mul(slot))
+    //             .collect::<Vec<F>>();
+    //         TfheBasedNtt::inv_over_field::<F>(&a)
+    //     })
+    //     .collect::<Vec<F>>();
+
+    // let batched_partial_evals = partial_evals_body
+    //     .iter()
+    // .zip(partial_evals_mask.iter())
+    // .map(|(b, a)| *b + delta * *a)
+    // .collect();
+
     (
-        MultilinearPolynomial::new(partial_evals, m_rq_crt.width().ilog2() as usize),
+        MultilinearPolynomial::new(partial_evals_mask, m_rq_crt.width().ilog2() as usize),
         row_lin_comb,
     )
 }
