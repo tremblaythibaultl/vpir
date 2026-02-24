@@ -10,7 +10,7 @@ mod test {
             linalg::Matrix,
         },
         protocol::{prover::Prover, verifier::Verifier},
-        rlwe::{decrypt, encrypt},
+        rlwe::{encrypt, rlwe_decrypt},
     };
 
     #[test]
@@ -62,7 +62,7 @@ mod test {
         let res = &proof
             .c_prime
             .iter()
-            .map(|c| decrypt::<D, P, F>(&sk, c)[0])
+            .map(|c| rlwe_decrypt::<D, P, F>(&sk, c)[0])
             .collect::<Vec<_>>();
 
         // assert correctness of the protocol

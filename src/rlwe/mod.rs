@@ -14,6 +14,12 @@ pub struct RLWE<R> {
     body: R,
 }
 
+#[derive(Debug, Clone)]
+pub struct LWE<F> {
+    pub mask: Vec<F>,
+    pub body: F,
+}
+
 // Performs encryption
 pub fn encrypt<const D: usize, const P: usize, F: PrimeField>(
     sk: &Vec<CyclotomicRing<D, F>>,
@@ -64,7 +70,7 @@ pub fn encrypt<const D: usize, const P: usize, F: PrimeField>(
     }
 }
 
-pub fn decrypt<const D: usize, const P: usize, F: PrimeField>(
+pub fn rlwe_decrypt<const D: usize, const P: usize, F: PrimeField>(
     sk: &Vec<CyclotomicRing<D, F>>,
     c: &RLWE<CyclotomicRing<D, F>>,
 ) -> Vec<F> {
@@ -107,29 +113,46 @@ impl<const D: usize, F: PrimeField> RLWE<CyclotomicRing<D, F>> {
 
         RLWE { mask, body }
     }
-}
 
-impl<const D: usize, F: PrimeField> RLWE<PolynomialRing<D, F>> {
-    pub fn long_division_by_cyclotomic(
-        &self,
-    ) -> (Vec<PolynomialRing<D, F>>, Vec<CyclotomicRing<D, F>>) {
-        let cap = self.mask.len() + 1;
-        let mut quotients = Vec::with_capacity(cap);
-        let mut remainders = Vec::with_capacity(cap);
+    // sample extracts the first coefficient of the RLWE ciphertext, which is sufficient for our purposes
+    // because the first coefficient represents the result of the dot-product.
+    pub fn sample_extract(&self) -> LWE<F> {
+        let mut mask = Vec::<F>::with_capacity(D);
+        mask.push(self.mask[0].coeffs[0]);
 
-        for elem in &self.mask {
-            let (quotient, remainder) = elem.long_division_by_cyclotomic();
-            quotients.push(quotient);
-            remainders.push(remainder);
+        for i in (1..D).rev() {
+            mask.push(self.mask[0].coeffs[i].neg());
         }
 
-        let (quotient_body, remainder_body) = self.body.long_division_by_cyclotomic();
+        let body = self.body.coeffs[0];
 
-        quotients.push(quotient_body);
-        remainders.push(remainder_body);
-
-        (quotients, remainders)
+        LWE { mask, body }
     }
+
+    pub fn to_lwe(&self) -> LWE<F> {
+        let mask = self.mask[0].coeffs.clone();
+
+        let body = self.body.coeffs[0];
+
+        LWE { mask, body }
+    }
+}
+
+pub fn lwe_decrypt<const D: usize, const P: usize, F: PrimeField>(sk: &Vec<F>, c: &LWE<F>) -> F {
+    let delta = F::MODULUS_BIT_SIZE - P.ilog2() as u32;
+
+    let b = c.mask.iter().zip(sk).map(|(ai, si)| ai.mul(si)).sum::<F>();
+
+    let mu_star_f = c.body - b;
+
+    let mu_star_u64 = u64::from_le_bytes(
+        // TODO: not sure if there is a clone here, there is probably a better way to do this
+        mu_star_f.into_bigint().to_bytes_le()[..8]
+            .try_into()
+            .unwrap(),
+    );
+
+    F::from(((mu_star_u64 >> (delta - 1)) + 1) >> 1)
 }
 
 impl<R: Ring> RLWE<R> {
@@ -182,7 +205,7 @@ impl<R: Ring> RLWE<R> {
 mod test {
     use crate::arith::{cyclotomic_ring::CyclotomicRing, field::Field64};
 
-    use super::{decrypt, encrypt};
+    use super::{encrypt, lwe_decrypt, rlwe_decrypt};
 
     #[test]
     fn test_enc_dec() {
@@ -195,11 +218,31 @@ mod test {
 
         let c = encrypt::<D, P, Field64>(&sk, &msg_enc);
 
-        let msg_dec = decrypt::<D, P, Field64>(&sk, &c);
+        let msg_dec = rlwe_decrypt::<D, P, Field64>(&sk, &c);
 
         assert_eq!(
             msg_dec,
             vec![Field64::from(msg_enc[0]), Field64::from(msg_enc[1])]
         )
+    }
+
+    #[test]
+    fn test_sample_extract() {
+        const D: usize = 16;
+        const P: usize = 16;
+
+        let msg_enc = vec![2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7];
+
+        let sk = vec![CyclotomicRing::<D, Field64>::get_random_bin()];
+
+        let c = encrypt::<D, P, Field64>(&sk, &msg_enc);
+
+        let lwe_sample = c.sample_extract();
+
+        assert_eq!(lwe_sample.mask[0], c.mask[0].coeffs[0]);
+        assert_eq!(lwe_sample.body, c.body.coeffs[0]);
+        let rlwe_pt = rlwe_decrypt::<D, P, Field64>(&sk, &c);
+        let lwe_pt = lwe_decrypt::<D, P, Field64>(&sk[0].coeffs, &lwe_sample);
+        assert_eq!(rlwe_pt[0], lwe_pt);
     }
 }
