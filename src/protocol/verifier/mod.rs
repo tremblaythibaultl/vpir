@@ -165,34 +165,7 @@ where
                 .map(|(eval, t)| *eval * *t)
                 .sum::<F>();
 
-        let N_mle_mask_test = fpr_mle_eval * proof.m_crt_mle_proof.unwrap() * f_mle_eval;
-
-        let N_mle_body_test = fpr_body_mle_eval * proof.m_crt_mle_proof.unwrap() * f_mle_eval;
-
-        let N_mle_test = N_mle_body_test + delta * N_mle_mask_test;
-
-        if N_mle_test != sc2_final_claim {
-            println!(
-                "N_mle_test: {:?}, sc2_final_claim: {:?}",
-                N_mle_test, sc2_final_claim
-            );
-            return Err(());
-        }
-
-        // assumes RLWE rank is 1
-        // let c_batched = c
-        //     .par_iter()
-        //     .map(|ct| {
-        //         ct.get_ring_element(0)
-        //             .unwrap()
-        //             .coeffs
-        //             .iter()
-        //             .map(|c0| beta[0].mul_by_base_prime_field(c0))
-        //             .collect::<Vec<F>>()
-        //     })
-        //     .flatten()
-        //     .collect::<Vec<F>>();
-
+        // Compute a(sigma) and b(sigma) from the input ciphertext
         let a = c
             .iter()
             .flat_map(|ct| {
@@ -206,7 +179,13 @@ where
 
         let b = c
             .iter()
-            .map(|ct| F::from_base_prime_field(ct.get_ring_element(1).unwrap().coeffs[0]))
+            .flat_map(|ct| {
+                ct.get_ring_element(1)
+                    .unwrap()
+                    .coeffs
+                    .iter()
+                    .map(|c| F::from_base_prime_field(*c))
+            })
             .collect::<Vec<F>>();
 
         let a_eval = a
@@ -215,19 +194,28 @@ where
             .map(|(a_i, s)| *a_i * *s)
             .sum::<F>();
 
-        println!(
-            "b len: {}, tensor_sigma_outer len: {}",
-            b.len(),
-            tensor_sigma_outer.len()
-        );
         let b_eval = b
             .iter()
-            .zip(&tensor_sigma_outer)
+            .zip(&tensor_sigma)
             .map(|(b_i, s)| *b_i * *s)
             .sum::<F>();
 
+        // SC2 uses coefficients [b_eval, delta*a_eval], so its final claim should be:
+        // b_eval * fpr_body(tau)*m_crt(tau)*f(tau) + delta*a_eval * fpr_mask(tau)*m_crt(tau)*f(tau)
+        let N_mle_mask_test = fpr_mle_eval * proof.m_crt_mle_proof.unwrap() * f_mle_eval;
+        let N_mle_body_test = fpr_body_mle_eval * proof.m_crt_mle_proof.unwrap() * f_mle_eval;
+        let N_mle_test = b_eval * N_mle_body_test + delta * a_eval * N_mle_mask_test;
+
+        if N_mle_test != sc2_final_claim {
+            println!(
+                "N_mle_test: {:?}, sc2_final_claim: {:?}",
+                N_mle_test, sc2_final_claim
+            );
+            return Err(());
+        }
+
+        // Check SC1 original claim matches the batched output evaluation
         let c_prime_batched_eval = b_prime_eval + delta * a_prime_eval;
-        println!("we passed none");
 
         if c_prime_batched_eval != sc1_original_claim {
             println!(
@@ -237,18 +225,17 @@ where
             return Err(());
         }
 
-        println!("we passed this one");
-
-        let main_sumcheck_test = sc2_original_claim * (b_eval + delta * a_eval);
-
-        if main_sumcheck_test != sc1_final_claim {
+        // The main link between SC1 and SC2:
+        // SC1 final claim = b(sigma)*N_body(sigma) + delta*a(sigma)*N_mask(sigma)
+        // SC2 original claim = b_eval*N_body(sigma) + delta*a_eval*N_mask(sigma)
+        // These are identical by construction (SC2 uses coefficients [b_eval, delta*a_eval]).
+        if sc2_original_claim != sc1_final_claim {
             println!(
-                "main_sumcheck_test: {:?}, sc1_final_claim: {:?}",
-                main_sumcheck_test, sc1_final_claim
+                "sc2_original_claim: {:?}, sc1_final_claim: {:?}",
+                sc2_original_claim, sc1_final_claim
             );
             return Err(());
         }
-        println!("we passed this one too");
 
         Ok(vec![
             sc1_original_claim,

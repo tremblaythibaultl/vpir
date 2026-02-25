@@ -88,7 +88,6 @@ mod test {
 
         let verifier_res = Verifier::<D, F2>::verify(&m_rq, &mut transcript, &c, &proof);
 
-        verifier_res.unwrap();
-        // assert!(verifier_res.is_ok());
+        assert!(verifier_res.is_ok());
     }
 }

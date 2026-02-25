@@ -176,6 +176,35 @@ where
 
         let (sigma_outer, sigma_inner) = sigma.split_at(m_rq.width().ilog2() as usize);
 
+        // Compute a(sigma) and b(sigma) for SC2 batching coefficients.
+        // This ensures sc2_claim = b_eval * N_body(sigma) + delta * a_eval * N_mask(sigma)
+        //                        = sc1_final_claim, making the link between SC1 and SC2 trivial.
+        let tensor_sigma = tensor(&sigma);
+        let a_eval: F = c
+            .iter()
+            .flat_map(|ct| {
+                ct.get_ring_element(0)
+                    .unwrap()
+                    .coeffs
+                    .iter()
+                    .map(|c| F::from_base_prime_field(*c))
+            })
+            .zip(tensor_sigma.iter())
+            .map(|(a, s)| a * s)
+            .sum();
+        let b_eval: F = c
+            .iter()
+            .flat_map(|ct| {
+                ct.get_ring_element(1)
+                    .unwrap()
+                    .coeffs
+                    .iter()
+                    .map(|c| F::from_base_prime_field(*c))
+            })
+            .zip(tensor_sigma.iter())
+            .map(|(b, s)| b * s)
+            .sum();
+
         let m_crt_mle_partially_evaluated =
             compute_m_crt_mle_partial_eval::<D, F>(m_rq_crt, &row_lin_comb, sigma_outer);
 
@@ -199,11 +228,11 @@ where
 
         let sc2_mask_claim = sum_over_boolean_hypercube(&sc2_mask_mles);
         let sc2_body_claim = sum_over_boolean_hypercube(&sc2_body_mles);
-        let sc2_claim = sc2_body_claim + delta * sc2_mask_claim;
+        let sc2_claim = b_eval * sc2_body_claim + delta * a_eval * sc2_mask_claim;
         let (sc2_proof, tau) = prove(
             sc2_claim,
             &mut vec![sc2_body_mles, sc2_mask_mles],
-            &[F::one(), delta],
+            &[b_eval, delta * a_eval],
             D.ilog2() as usize,
             transcript,
         );
