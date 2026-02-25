@@ -14,7 +14,10 @@ use crate::{
 };
 use ark_ff::{FftField, Field};
 use ark_serialize::CanonicalSerialize;
-use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
+use rayon::{
+    iter::{IntoParallelRefIterator, ParallelIterator},
+    vec,
+};
 
 pub struct Verifier<const D: usize, F: Field> {
     _pd: PhantomData<F>,
@@ -61,7 +64,7 @@ where
         // beta.push(beta[0] * beta[0]); // beta^2 - assumes RLWE rank is 1
 
         // scaling factor for the mask/body elements
-        // let delta = transcript.squeeze(1)[0];
+        let delta = transcript.squeeze(1)[0];
 
         let mut c_prime_bytes_to_absorb = vec![];
         for a_prime_i in proof.a_prime.iter() {
@@ -82,11 +85,14 @@ where
         let sc1_num_vars = (D * m_rq.width()).ilog2() as usize; // first sumcheck has log n + log D free variables
         let sc2_num_vars = D.ilog2() as usize; // second sumcheck has log D free variables
 
+        println!("@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@");
+
         let (sc1_original_claim, sc1_final_claim, sigma) = proof
             .sc1_proof
             .verify(sc1_num_vars, 2, transcript)
             .map_err(|_| ())?;
 
+        println!("@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@");
         // compute a_prime(rho) and b_prime(rho_outer)
         let (rho_outer, rho_inner) = rho.split_at(m_rq.height().ilog2() as usize);
         let tensor_rho = tensor(&rho);
@@ -131,9 +137,10 @@ where
             .verify(sc2_num_vars, 3, transcript)
             .map_err(|_| ())?;
 
-        let (_, sigma_inner) = sigma.split_at(m_rq.width().ilog2() as usize);
+        let (sigma_outer, sigma_inner) = sigma.split_at(m_rq.width().ilog2() as usize);
 
         let tensor_sigma = tensor(&sigma);
+        let tensor_sigma_outer = tensor(&sigma_outer);
         let tensor_tau = tensor(&tau);
 
         let f_mle_eval = compute_f_mle_partial_eval::<D, F>(sigma_inner)
@@ -150,7 +157,19 @@ where
             .map(|(eval, t)| *eval * *t)
             .sum::<F>();
 
-        let N_mle_test = fpr_mle_eval * proof.m_crt_mle_proof.unwrap() * f_mle_eval;
+        let fpr_body_mle_eval =
+            compute_fpr_mle_partial_eval::<D, F>(vec![F::zero(); rho_inner.len()].as_slice())
+                .evals()
+                .iter()
+                .zip(&tensor_tau)
+                .map(|(eval, t)| *eval * *t)
+                .sum::<F>();
+
+        let N_mle_mask_test = fpr_mle_eval * proof.m_crt_mle_proof.unwrap() * f_mle_eval;
+
+        let N_mle_body_test = fpr_body_mle_eval * proof.m_crt_mle_proof.unwrap() * f_mle_eval;
+
+        let N_mle_test = N_mle_body_test + delta * N_mle_mask_test;
 
         if N_mle_test != sc2_final_claim {
             println!(
@@ -187,26 +206,28 @@ where
 
         let b = c
             .iter()
-            .flat_map(|ct| {
-                ct.get_ring_element(1)
-                    .unwrap()
-                    .coeffs
-                    .iter()
-                    .map(|c| F::from_base_prime_field(*c))
-            })
+            .map(|ct| F::from_base_prime_field(ct.get_ring_element(1).unwrap().coeffs[0]))
             .collect::<Vec<F>>();
 
-        // let c_batched = a
-        //     .iter()
-        //     .zip(b.iter())
-        //     .map(|(a_i, b_i)| *b_i * delta * a_i)
-        //     .collect::<Vec<F>>();
+        let a_eval = a
+            .iter()
+            .zip(&tensor_sigma)
+            .map(|(a_i, s)| *a_i * *s)
+            .sum::<F>();
 
-        let c_batched_eval = a.iter().zip(&tensor_sigma).map(|(c, r)| *r * c).sum::<F>();
+        println!(
+            "b len: {}, tensor_sigma_outer len: {}",
+            b.len(),
+            tensor_sigma_outer.len()
+        );
+        let b_eval = b
+            .iter()
+            .zip(&tensor_sigma_outer)
+            .map(|(b_i, s)| *b_i * *s)
+            .sum::<F>();
 
-        let main_sumcheck_test = sc2_original_claim * c_batched_eval;
-
-        let c_prime_batched_eval = a_prime_eval; //b_prime_eval + delta * a_prime_eval;
+        let c_prime_batched_eval = b_prime_eval + delta * a_prime_eval;
+        println!("we passed none");
 
         if c_prime_batched_eval != sc1_original_claim {
             println!(
@@ -216,6 +237,10 @@ where
             return Err(());
         }
 
+        println!("we passed this one");
+
+        let main_sumcheck_test = sc2_original_claim * (b_eval + delta * a_eval);
+
         if main_sumcheck_test != sc1_final_claim {
             println!(
                 "main_sumcheck_test: {:?}, sc1_final_claim: {:?}",
@@ -223,6 +248,7 @@ where
             );
             return Err(());
         }
+        println!("we passed this one too");
 
         Ok(vec![
             sc1_original_claim,

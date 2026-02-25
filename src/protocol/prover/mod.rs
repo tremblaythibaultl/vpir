@@ -79,7 +79,7 @@ where
         // beta.push(beta[0] * beta[0]); // beta^2 - assumes RLWE rank is 1
 
         // scaling factor for the mask/body elements
-        // let delta = transcript.squeeze(1)[0];
+        let delta = transcript.squeeze(1)[0];
 
         let c_prime = m_rq.mat_rlwe_vec_mul(&c);
 
@@ -140,6 +140,7 @@ where
                     .map(|c| F::from_base_prime_field(*c))
             })
             .collect::<Vec<F>>();
+        let a_mle = MultilinearPolynomial::new(a_mle_evals, sc1_num_vars);
 
         let b_mle_evals = c
             .iter()
@@ -151,25 +152,27 @@ where
                     .map(|c| F::from_base_prime_field(*c))
             })
             .collect::<Vec<F>>();
+        let b_mle = MultilinearPolynomial::new(b_mle_evals, sc1_num_vars);
 
-        // let c_mle_evals = a_mle_evals
-        //     .iter()
-        //     .zip(b_mle_evals.iter())
-        //     .map(|(a, b)| *b + delta * a)
-        //     .collect::<Vec<F>>();
-
-        let c_mle = MultilinearPolynomial::new(a_mle_evals, sc1_num_vars);
-
-        let (N_mle_partially_evaluated, row_lin_comb) =
+        let (N_mle_mask_partially_evaluated, N_mle_body_partially_evaluated, row_lin_comb) =
             compute_n_mle_partial_eval::<D, F>(m_rq_crt, rho_outer, rho_inner);
 
         // TODO: figure out commitment logic
 
-        let mut sc1_mles = vec![c_mle, N_mle_partially_evaluated];
+        let sc1_mask_mles = vec![a_mle, N_mle_mask_partially_evaluated];
+        let sc1_body_mles = vec![b_mle, N_mle_body_partially_evaluated];
 
-        let sc1_claim = sum_over_boolean_hypercube(&sc1_mles);
+        let sc1_mask_claim = sum_over_boolean_hypercube(&sc1_mask_mles);
+        let sc1_body_claim = sum_over_boolean_hypercube(&sc1_body_mles);
+        let sc1_claim = sc1_body_claim + delta * sc1_mask_claim;
 
-        let (sc1_proof, sigma) = prove(sc1_claim, &mut sc1_mles, sc1_num_vars, transcript);
+        let (sc1_proof, sigma) = prove(
+            sc1_claim,
+            &mut vec![sc1_body_mles, sc1_mask_mles],
+            &[F::one(), delta],
+            sc1_num_vars,
+            transcript,
+        );
 
         let (sigma_outer, sigma_inner) = sigma.split_at(m_rq.width().ilog2() as usize);
 
@@ -179,14 +182,31 @@ where
         let f_mle_partially_evaluated = compute_f_mle_partial_eval::<D, F>(sigma_inner);
         let fpr_mle_partially_evaluated = compute_fpr_mle_partial_eval::<D, F>(rho_inner);
 
-        let mut sc2_mles = vec![
+        let sc2_mask_mles = vec![
             fpr_mle_partially_evaluated,
             m_crt_mle_partially_evaluated.clone(),
-            f_mle_partially_evaluated,
+            f_mle_partially_evaluated.clone(),
+        ];
+        // TODO: change this
+        let fpr_body_mle_partially_evaluated =
+            compute_fpr_mle_partial_eval::<D, F>(vec![F::zero(); rho_inner.len()].as_slice());
+
+        let sc2_body_mles = vec![
+            fpr_body_mle_partially_evaluated,
+            m_crt_mle_partially_evaluated.clone(),
+            f_mle_partially_evaluated.clone(),
         ];
 
-        let sc2_claim = sum_over_boolean_hypercube(&sc2_mles);
-        let (sc2_proof, tau) = prove(sc2_claim, &mut sc2_mles, D.ilog2() as usize, transcript);
+        let sc2_mask_claim = sum_over_boolean_hypercube(&sc2_mask_mles);
+        let sc2_body_claim = sum_over_boolean_hypercube(&sc2_body_mles);
+        let sc2_claim = sc2_body_claim + delta * sc2_mask_claim;
+        let (sc2_proof, tau) = prove(
+            sc2_claim,
+            &mut vec![sc2_body_mles, sc2_mask_mles],
+            &[F::one(), delta],
+            D.ilog2() as usize,
+            transcript,
+        );
 
         let m_crt_mle_proof = if include_pcs {
             // TODO: plug in whir here
@@ -218,7 +238,7 @@ fn compute_n_mle_partial_eval<const D: usize, F: Field>(
     rho_outer: &[F],
     rho_inner: &[F],
     // delta: F,
-) -> (MultilinearPolynomial<F>, Vec<F>) {
+) -> (MultilinearPolynomial<F>, MultilinearPolynomial<F>, Vec<F>) {
     // the first step is to compress all the block rows of N into a single block row.
     // This can be done efficiently in the CRT representation - each ring element is randomly linearly combined using the outer part of rho_1.
     // iterate through each block row, multiply each Rq element by the corresponding rho_outer element, and sum them up.
@@ -270,28 +290,23 @@ fn compute_n_mle_partial_eval<const D: usize, F: Field>(
     // and its crt is [1, 1, 1, ..., 1]
     // hence the following may be optimized.
 
-    // let partial_evals_body = row_lin_comb
-    //     .clone()
-    //     .chunks(D)
-    //     .flat_map(|elt_crt| {
-    //         let a = elt_crt
-    //             .iter()
-    //             .rev()
-    //             .zip(tensor_zero_crt.iter())
-    //             .map(|(slot, z)| z.mul(slot))
-    //             .collect::<Vec<F>>();
-    //         TfheBasedNtt::inv_over_field::<F>(&a)
-    //     })
-    //     .collect::<Vec<F>>();
-
-    // let batched_partial_evals = partial_evals_body
-    //     .iter()
-    // .zip(partial_evals_mask.iter())
-    // .map(|(b, a)| *b + delta * *a)
-    // .collect();
+    let partial_evals_body = row_lin_comb
+        .clone()
+        .chunks(D)
+        .flat_map(|elt_crt| {
+            let a = elt_crt
+                .iter()
+                .rev()
+                .zip(tensor_zero_crt.iter())
+                .map(|(slot, z)| z.mul(slot))
+                .collect::<Vec<F>>();
+            TfheBasedNtt::inv_over_field::<F>(&a)
+        })
+        .collect::<Vec<F>>();
 
     (
         MultilinearPolynomial::new(partial_evals_mask, m_rq_crt.width().ilog2() as usize),
+        MultilinearPolynomial::new(partial_evals_body, m_rq_crt.width().ilog2() as usize),
         row_lin_comb,
     )
 }

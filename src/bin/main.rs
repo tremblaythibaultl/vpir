@@ -20,8 +20,8 @@ mod test {
     fn test_functionality() {
         pub const D: usize = 1 << 10;
         pub const P: usize = 1 << 4;
-        pub const INTEGER_WIDTH: usize = 1 << 16;
-        pub const INTEGER_HEIGHT: usize = 1 << 4;
+        pub const INTEGER_WIDTH: usize = 1 << 11;
+        pub const INTEGER_HEIGHT: usize = 1 << 1;
         pub type F = Field64;
         pub type F2 = Field64_2;
 
@@ -88,6 +88,7 @@ mod test {
 
         let verifier_res = Verifier::<D, F2>::verify(&m_rq, &mut transcript, &c, &proof);
 
-        assert!(verifier_res.is_ok());
+        verifier_res.unwrap();
+        // assert!(verifier_res.is_ok());
     }
 }

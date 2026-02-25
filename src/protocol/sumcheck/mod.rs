@@ -45,6 +45,7 @@ impl<F: Field> SumCheckProof<F> {
             let bound_poly = self.polys[i].eval(&challenge);
 
             if !(claim == zero_one_eval) {
+                println!("Failed at round {}", i);
                 return Err(i);
             }
 
@@ -71,15 +72,26 @@ impl<F: Field> SumCheckProof<F> {
     }
 }
 
-// Method to generate prover messages for sumcheck protocol for arbitrary-degree product of MLEs
+// Method to generate prover messages for batched sumcheck protocol for arbitrary-degree products of MLEs.
+// Proves statements of the form:
+//   claim = sum_b [ coefficients[0] * prod(mle_groups[0]) + coefficients[1] * prod(mle_groups[1]) + ... ]
+// where each group is a product of multilinear polynomials evaluated over the boolean hypercube.
 // Inspired from Libra's sum-check for product of multilinear polynomials (ia.cr/2019/317).
 pub fn prove<F: Field>(
     claim: F,
-    mles: &mut Vec<MultilinearPolynomial<F>>,
+    mle_groups: &mut Vec<Vec<MultilinearPolynomial<F>>>,
+    coefficients: &[F],
     num_vars: usize,
     transcript: &mut transcript::Blake3Transcript<F>,
 ) -> (SumCheckProof<F>, Vec<F>) {
-    let max_degree = mles.len(); // Degree of the polynomial is equal to the number of MLEs being multiplied. We assume the factor of each MLE is `1`.
+    assert_eq!(mle_groups.len(), coefficients.len());
+
+    // max_degree is the maximum number of MLEs in any single group
+    let max_degree = mle_groups
+        .iter()
+        .map(|group| group.len())
+        .max()
+        .unwrap_or(0);
 
     let mut challenges = Vec::<F>::with_capacity(num_vars);
     let mut round_polys = Vec::<UnivariatePolynomial<F>>::with_capacity(num_vars);
@@ -88,39 +100,38 @@ pub fn prove<F: Field>(
 
     for _ in 0..num_vars {
         // we assume all MLEs have the same size
-        let mle_half = mles[0].evals().len() / 2;
+        let mle_half = mle_groups[0][0].evals().len() / 2;
 
         let evals_to_sum: Vec<Vec<F>> = (0..mle_half)
             .into_par_iter()
             .map(|poly_term_i| {
-                let mut evals = Vec::<F>::with_capacity(max_degree + 1);
+                let mut evals = vec![F::zero(); max_degree + 1];
 
-                // term for t=0
-                let t_zero_evals = mles
-                    .iter()
-                    .map(|poly| poly.evals()[poly_term_i])
-                    .collect::<Vec<_>>();
-                evals.push(t_zero_evals.iter().product());
+                for (group, &coeff) in mle_groups.iter().zip(coefficients.iter()) {
+                    // term for t=0
+                    let t_zero_prod: F = group.iter().map(|mle| mle.evals()[poly_term_i]).product();
+                    evals[0] += coeff * t_zero_prod;
 
-                // term for t=1
-                let t_one_evals = mles
-                    .iter()
-                    .map(|poly| poly.evals()[mle_half + poly_term_i])
-                    .collect::<Vec<_>>();
-                evals.push(t_one_evals.iter().product());
+                    // term for t=1
+                    let t_one_evals: Vec<F> = group
+                        .iter()
+                        .map(|mle| mle.evals()[mle_half + poly_term_i])
+                        .collect();
+                    evals[1] += coeff * t_one_evals.iter().product::<F>();
 
-                let mut t_i_evals = t_one_evals;
-
-                // terms for t=(2..=max_degree)
-                for _ in 2..=max_degree {
-                    let mut poly_evals = vec![F::zero(); mles.len()];
-                    mles.iter().enumerate().for_each(|(i, mle)| {
-                        poly_evals[i] = t_i_evals[i] + mle.evals()[mle_half + poly_term_i]
-                            - mle.evals()[poly_term_i];
-                    });
-                    evals.push(poly_evals.iter().product::<F>());
-                    t_i_evals = poly_evals;
+                    // terms for t=(2..=max_degree)
+                    let mut t_i_evals = t_one_evals;
+                    for t in 2..=max_degree {
+                        let mut poly_evals = vec![F::zero(); group.len()];
+                        group.iter().enumerate().for_each(|(i, mle)| {
+                            poly_evals[i] = t_i_evals[i] + mle.evals()[mle_half + poly_term_i]
+                                - mle.evals()[poly_term_i];
+                        });
+                        evals[t] += coeff * poly_evals.iter().product::<F>();
+                        t_i_evals = poly_evals;
+                    }
                 }
+
                 evals
             })
             .collect();
@@ -135,10 +146,6 @@ pub fn prove<F: Field>(
             },
         );
 
-        // for eval in round_poly_evaluations.iter() {
-        //     transcript.absorb(eval);
-        // }
-
         let round_poly = UnivariatePolynomial::new_from_eval_points(round_poly_evaluations);
 
         for c in round_poly.coeffs().iter() {
@@ -151,9 +158,12 @@ pub fn prove<F: Field>(
 
         challenges.push(random_challenge);
 
-        // bind to verifier's challenge
-        mles.par_iter_mut()
-            .for_each(|mle| mle.bind_to_challenge(&random_challenge));
+        // bind all MLEs across all groups to the challenge
+        mle_groups.par_iter_mut().for_each(|group| {
+            group
+                .par_iter_mut()
+                .for_each(|mle| mle.bind_to_challenge(&random_challenge));
+        });
     }
 
     (
@@ -232,7 +242,8 @@ mod tests {
 
         let (proof, _) = prove(
             claim,
-            &mut vec![mle_1.clone(), mle_2.clone()],
+            &mut vec![vec![mle_1.clone(), mle_2.clone()]],
+            &[F::from(1)],
             num_vars,
             &mut p_transcript,
         );
@@ -253,5 +264,72 @@ mod tests {
         let final_eval = mle_1_eval * mle_2_eval;
 
         assert_eq!(final_eval, final_claim)
+    }
+
+    #[test]
+    fn test_batched_sum_check() {
+        let num_vars = 4;
+        let n = 1 << num_vars;
+
+        // Group 1: A(b) * B(b)
+        let evals_a: Vec<F> = (1..=n).map(|i| F::from(i as u64)).collect();
+        let evals_b: Vec<F> = (1..=n).map(|i| F::from((i + 4) as u64)).collect();
+
+        // Group 2: C(b) * D(b)
+        let evals_c: Vec<F> = (1..=n).map(|i| F::from((i * 2) as u64)).collect();
+        let evals_d: Vec<F> = (1..=n).map(|i| F::from((i + 1) as u64)).collect();
+
+        let rho = F::from(42);
+
+        // claim = sum_b [ A(b)*B(b) + rho * C(b)*D(b) ]
+        let s1: F = evals_a
+            .iter()
+            .zip(evals_b.iter())
+            .map(|(a, b)| *a * b)
+            .sum();
+        let s2: F = evals_c
+            .iter()
+            .zip(evals_d.iter())
+            .map(|(c, d)| *c * d)
+            .sum();
+        let claim = s1 + rho * s2;
+
+        let mut mle_a = MultilinearPolynomial::new(evals_a, num_vars);
+        let mut mle_b = MultilinearPolynomial::new(evals_b, num_vars);
+        let mut mle_c = MultilinearPolynomial::new(evals_c, num_vars);
+        let mut mle_d = MultilinearPolynomial::new(evals_d, num_vars);
+
+        let max_degree = 2; // max group size is 2
+
+        let mut p_transcript = transcript::Blake3Transcript::<F>::new();
+
+        let (proof, _) = prove(
+            claim,
+            &mut vec![
+                vec![mle_a.clone(), mle_b.clone()],
+                vec![mle_c.clone(), mle_d.clone()],
+            ],
+            &[F::from(1), rho],
+            num_vars,
+            &mut p_transcript,
+        );
+
+        let mut v_transcript = transcript::Blake3Transcript::<F>::new();
+
+        let (_, final_claim, verifier_challenges) = proof
+            .verify(num_vars, max_degree, &mut v_transcript)
+            .unwrap();
+
+        for chal in verifier_challenges.iter() {
+            mle_a.bind_to_challenge(chal);
+            mle_b.bind_to_challenge(chal);
+            mle_c.bind_to_challenge(chal);
+            mle_d.bind_to_challenge(chal);
+        }
+
+        let expected_final =
+            mle_a.evals()[0] * mle_b.evals()[0] + rho * mle_c.evals()[0] * mle_d.evals()[0];
+
+        assert_eq!(expected_final, final_claim);
     }
 }
