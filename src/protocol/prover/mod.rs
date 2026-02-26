@@ -63,7 +63,7 @@ where
         m_rq: &Matrix<CyclotomicRing<D, F::BasePrimeField>>,
         m_rq_crt: &Matrix<F::BasePrimeField>,
         transcript: &mut Blake3Transcript<F>,
-        c: &Vec<RLWE<CyclotomicRing<D, F::BasePrimeField>>>,
+        c: Vec<RLWE<CyclotomicRing<D, F::BasePrimeField>>>,
         include_pcs: bool,
     ) -> Proof<D, F> {
         let mut c_bytes_to_absorb = vec![];
@@ -79,18 +79,19 @@ where
 
         let c_prime = m_rq.mat_rlwe_vec_mul(&c);
 
-        // assumes RLWE rank is 1
-        let (masks, bodies): (Vec<_>, Vec<_>) =
+        let (masks_prime, bodies_prime): (Vec<_>, Vec<_>) =
             c_prime.into_iter().map(|ct| ct.get_components()).unzip();
 
-        let a_prime: Vec<F::BasePrimeField> = masks
+        let a_prime: Vec<F::BasePrimeField> = masks_prime
             .into_iter()
             .flat_map(|mask| mask.into_iter().flat_map(|m| m.coeffs))
             .collect();
 
         // sample extracted LWE body elements
-        let b_prime: Vec<F::BasePrimeField> =
-            bodies.into_iter().map(|body| body.coeffs[0]).collect();
+        let b_prime: Vec<F::BasePrimeField> = bodies_prime
+            .into_iter()
+            .map(|body| body.coeffs[0])
+            .collect();
 
         let mut c_prime_bytes_to_absorb = vec![];
         for a_prime_i in a_prime.iter() {
@@ -111,31 +112,28 @@ where
 
         let sc1_num_vars = (D * m_rq.width()).ilog2() as usize; // first sumcheck has log n + log D free variables
 
+        let (masks, bodies): (Vec<_>, Vec<_>) = c.into_iter().map(|ct| ct.get_components()).unzip();
+
+        let a: Vec<F::BasePrimeField> = masks
+            .into_iter()
+            .flat_map(|mask| mask.into_iter().flat_map(|m| m.coeffs))
+            .collect();
+
+        // sample extracted LWE body elements
+        let b: Vec<F::BasePrimeField> = bodies.into_iter().flat_map(|body| body.coeffs).collect();
+
         // assumes RLWE rank is 1
-        let a_mle_evals = c
+        let a_mle_evals = a
             .iter()
-            .flat_map(|ct| {
-                ct.get_ring_element(0)
-                    .unwrap()
-                    .coeffs
-                    .iter()
-                    .map(|c| F::from_base_prime_field(*c))
-            })
+            .map(|c| F::from_base_prime_field(*c))
             .collect::<Vec<F>>();
         let a_mle = MultilinearPolynomial::new(a_mle_evals, sc1_num_vars);
 
-        let b_mle_evals = c
+        let b_mle_evals = b
             .iter()
-            .flat_map(|ct| {
-                ct.get_ring_element(1)
-                    .unwrap()
-                    .coeffs
-                    .iter()
-                    .map(|c| F::from_base_prime_field(*c))
-            })
+            .map(|c| F::from_base_prime_field(*c))
             .collect::<Vec<F>>();
         let b_mle = MultilinearPolynomial::new(b_mle_evals, sc1_num_vars);
-
         let (N_mle_mask_partially_evaluated, N_mle_body_partially_evaluated, row_lin_comb) =
             compute_n_mle_partial_eval::<D, F>(m_rq_crt, rho_outer, rho_inner);
 
@@ -148,35 +146,21 @@ where
         let sc1_body_claim = sum_over_boolean_hypercube(&sc1_body_mles);
         let sc1_claim = sc1_body_claim + delta * sc1_mask_claim;
 
+        let mut mle_groups = vec![sc1_body_mles, sc1_mask_mles];
         let (sc1_proof, sigma) = prove(
             sc1_claim,
-            &mut vec![sc1_body_mles, sc1_mask_mles],
+            &mut mle_groups,
             &[F::one(), delta],
             sc1_num_vars,
             transcript,
         );
 
+        // Retrieve a(sigma) and b(sigma) from the sumcheck prover for second sumcheck batching coefficients.
+        // a(sigma) and b(sigma) are part of the sumcheck prover final state.
+        let b_sigma = mle_groups[0][0].evals()[0];
+        let a_sigma = mle_groups[1][0].evals()[0];
+
         let (sigma_outer, sigma_inner) = sigma.split_at(m_rq.width().ilog2() as usize);
-
-        // Compute a(sigma) and b(sigma) for second sumcheck batching coefficients.
-        let tensor_sigma = tensor(&sigma);
-
-        // TODO: can probably remove clone here
-        let a_sigma = c
-            .iter()
-            .map(|ct| ct.get_ring_element(0).unwrap().coeffs.clone())
-            .flatten()
-            .zip(tensor_sigma.iter())
-            .map(|(c, s)| s.mul_by_base_prime_field(&c))
-            .sum::<F>();
-
-        let b_sigma = c
-            .iter()
-            .map(|ct| ct.get_ring_element(1).unwrap().coeffs.clone())
-            .flatten()
-            .zip(tensor_sigma.iter())
-            .map(|(c, s)| s.mul_by_base_prime_field(&c))
-            .sum::<F>();
 
         let m_crt_mle_partially_evaluated =
             compute_m_crt_mle_partial_eval::<D, F>(m_rq_crt, &row_lin_comb, sigma_outer);
@@ -190,7 +174,9 @@ where
             f_mle_partially_evaluated.clone(),
         ];
 
-        // the first row of F' is just 1/d mod q repeated d times.
+        // since F' for the body sumcheck is partially evaluated at \vec 0,
+        // the partial evaluation is just the first row of F',
+        // which is just 1/d mod q repeated d times.
         let d_inv = F::from(D as u64).inverse().unwrap();
         let fpr_body_mle_partially_evaluated =
             MultilinearPolynomial::new(vec![d_inv; D], D.ilog2() as usize);
@@ -241,7 +227,6 @@ fn compute_n_mle_partial_eval<const D: usize, F: Field>(
     m_rq_crt: &Matrix<F::BasePrimeField>,
     rho_outer: &[F],
     rho_inner: &[F],
-    // delta: F,
 ) -> (MultilinearPolynomial<F>, MultilinearPolynomial<F>, Vec<F>) {
     // the first step is to compress all the block rows of N into a single block row.
     // This can be done efficiently in the CRT representation - each ring element is randomly linearly combined using the outer part of rho_1.
@@ -250,8 +235,6 @@ fn compute_n_mle_partial_eval<const D: usize, F: Field>(
     let tensor_rho_outer = tensor(rho_outer);
     let tensor_rho_inner = tensor(rho_inner);
     let tensor_rho_inner_crt = TfheBasedNtt::fwd_over_field::<F>(&tensor_rho_inner);
-    let tensor_zero = tensor(&vec![F::zero(); rho_inner.len()]);
-    let tensor_zero_crt = TfheBasedNtt::fwd_over_field::<F>(&tensor_zero);
 
     let row_lin_comb = m_rq_crt
         .data
@@ -290,20 +273,16 @@ fn compute_n_mle_partial_eval<const D: usize, F: Field>(
         })
         .collect::<Vec<F>>();
 
-    // TODO: tensor 0 is [1, 0, 0, ..., 0]
-    // and its crt is [1, 1, 1, ..., 1]
-    // hence the following may be optimized.
-
+    // here we're evaluating the N mle at (rho_outer, \vec 0) for the body sum-check
+    // we start from `row_lin_comb` which binds the first log m variables to rho_outer,
+    // and the following binds the next log D variables to \vec 0.
+    // This optimization is correct because tensor(\vec 0) = [1, 0, ..., 0],
+    // which implies that ntt(tensor(\vec 0)) = [1, 1, ..., 1]
     let partial_evals_body = row_lin_comb
         .clone()
         .chunks(D)
         .flat_map(|elt_crt| {
-            let a = elt_crt
-                .iter()
-                .rev()
-                .zip(tensor_zero_crt.iter())
-                .map(|(slot, z)| z.mul(slot))
-                .collect::<Vec<F>>();
+            let a = elt_crt.iter().rev().copied().collect::<Vec<F>>();
             TfheBasedNtt::inv_over_field::<F>(&a)
         })
         .collect::<Vec<F>>();

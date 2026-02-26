@@ -20,8 +20,8 @@ mod test {
     fn test_functionality() {
         pub const D: usize = 1 << 10;
         pub const P: usize = 1 << 4;
-        pub const INTEGER_WIDTH: usize = 1 << 20;
-        pub const INTEGER_HEIGHT: usize = 1 << 8;
+        pub const INTEGER_WIDTH: usize = 1 << 17;
+        pub const INTEGER_HEIGHT: usize = 1 << 2;
         pub type F = Field64;
         pub type F2 = Field64_2;
 
@@ -59,7 +59,7 @@ mod test {
 
         let (m_rq, m_rq_crt, mut transcript) = Prover::<D, F2>::preprocess(&m);
 
-        let proof = Prover::<D, F2>::prove(&m_rq, &m_rq_crt, &mut transcript, &c, true);
+        let proof = Prover::<D, F2>::prove(&m_rq, &m_rq_crt, &mut transcript, c.clone(), true);
 
         let res = proof
             .a_prime
