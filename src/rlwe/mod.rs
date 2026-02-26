@@ -196,6 +196,10 @@ impl<R: Ring> RLWE<R> {
         }
     }
 
+    pub fn get_components(self) -> (Vec<R>, R) {
+        (self.mask, self.body)
+    }
+
     pub fn rank(&self) -> usize {
         self.mask.len()
     }

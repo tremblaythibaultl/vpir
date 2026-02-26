@@ -20,8 +20,8 @@ mod test {
     fn test_functionality() {
         pub const D: usize = 1 << 10;
         pub const P: usize = 1 << 4;
-        pub const INTEGER_WIDTH: usize = 1 << 11;
-        pub const INTEGER_HEIGHT: usize = 1 << 1;
+        pub const INTEGER_WIDTH: usize = 1 << 20;
+        pub const INTEGER_HEIGHT: usize = 1 << 8;
         pub type F = Field64;
         pub type F2 = Field64_2;
 

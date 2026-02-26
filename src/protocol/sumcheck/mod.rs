@@ -75,7 +75,7 @@ impl<F: Field> SumCheckProof<F> {
 // Method to generate prover messages for batched sumcheck protocol for arbitrary-degree products of MLEs.
 // Proves statements of the form:
 //   claim = sum_b [ coefficients[0] * prod(mle_groups[0]) + coefficients[1] * prod(mle_groups[1]) + ... ]
-// where each group is a product of multilinear polynomials evaluated over the boolean hypercube.
+// where each group is a product of multilinear polynomials.
 // Inspired from Libra's sum-check for product of multilinear polynomials (ia.cr/2019/317).
 pub fn prove<F: Field>(
     claim: F,

@@ -137,10 +137,9 @@ where
             .verify(sc2_num_vars, 3, transcript)
             .map_err(|_| ())?;
 
-        let (sigma_outer, sigma_inner) = sigma.split_at(m_rq.width().ilog2() as usize);
+        let (_, sigma_inner) = sigma.split_at(m_rq.width().ilog2() as usize);
 
         let tensor_sigma = tensor(&sigma);
-        let tensor_sigma_outer = tensor(&sigma_outer);
         let tensor_tau = tensor(&tau);
 
         let f_mle_eval = compute_f_mle_partial_eval::<D, F>(sigma_inner)
@@ -166,50 +165,31 @@ where
                 .sum::<F>();
 
         // Compute a(sigma) and b(sigma) from the input ciphertext
-        let a = c
+        // TODO: can probably remove clone here
+        let a_sigma = c
             .iter()
-            .flat_map(|ct| {
-                ct.get_ring_element(0)
-                    .unwrap()
-                    .coeffs
-                    .iter()
-                    .map(|c| F::from_base_prime_field(*c))
-            })
-            .collect::<Vec<F>>();
-
-        let b = c
-            .iter()
-            .flat_map(|ct| {
-                ct.get_ring_element(1)
-                    .unwrap()
-                    .coeffs
-                    .iter()
-                    .map(|c| F::from_base_prime_field(*c))
-            })
-            .collect::<Vec<F>>();
-
-        let a_eval = a
-            .iter()
-            .zip(&tensor_sigma)
-            .map(|(a_i, s)| *a_i * *s)
+            .map(|ct| ct.get_ring_element(0).unwrap().coeffs.clone())
+            .flatten()
+            .zip(tensor_sigma.iter())
+            .map(|(c, s)| s.mul_by_base_prime_field(&c))
             .sum::<F>();
 
-        let b_eval = b
+        let b_sigma = c
             .iter()
-            .zip(&tensor_sigma)
-            .map(|(b_i, s)| *b_i * *s)
+            .map(|ct| ct.get_ring_element(1).unwrap().coeffs.clone())
+            .flatten()
+            .zip(tensor_sigma.iter())
+            .map(|(c, s)| s.mul_by_base_prime_field(&c))
             .sum::<F>();
 
-        // SC2 uses coefficients [b_eval, delta*a_eval], so its final claim should be:
-        // b_eval * fpr_body(tau)*m_crt(tau)*f(tau) + delta*a_eval * fpr_mask(tau)*m_crt(tau)*f(tau)
-        let N_mle_mask_test = fpr_mle_eval * proof.m_crt_mle_proof.unwrap() * f_mle_eval;
-        let N_mle_body_test = fpr_body_mle_eval * proof.m_crt_mle_proof.unwrap() * f_mle_eval;
-        let N_mle_test = b_eval * N_mle_body_test + delta * a_eval * N_mle_mask_test;
+        let theta_mask_test = fpr_mle_eval * proof.m_crt_mle_proof.unwrap() * f_mle_eval;
+        let theta_body_test = fpr_body_mle_eval * proof.m_crt_mle_proof.unwrap() * f_mle_eval;
+        let theta_test = b_sigma * theta_body_test + delta * a_sigma * theta_mask_test;
 
-        if N_mle_test != sc2_final_claim {
+        if theta_test != sc2_final_claim {
             println!(
-                "N_mle_test: {:?}, sc2_final_claim: {:?}",
-                N_mle_test, sc2_final_claim
+                "theta_test: {:?}, sc2_final_claim: {:?}",
+                theta_test, sc2_final_claim
             );
             return Err(());
         }
@@ -225,10 +205,6 @@ where
             return Err(());
         }
 
-        // The main link between SC1 and SC2:
-        // SC1 final claim = b(sigma)*N_body(sigma) + delta*a(sigma)*N_mask(sigma)
-        // SC2 original claim = b_eval*N_body(sigma) + delta*a_eval*N_mask(sigma)
-        // These are identical by construction (SC2 uses coefficients [b_eval, delta*a_eval]).
         if sc2_original_claim != sc1_final_claim {
             println!(
                 "sc2_original_claim: {:?}, sc1_final_claim: {:?}",

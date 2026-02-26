@@ -74,28 +74,23 @@ where
         }
         transcript.absorb_bytes_par(&c_bytes_to_absorb);
 
-        // scaling factor for the mask elements
-        // let beta = transcript.squeeze(1);
-        // beta.push(beta[0] * beta[0]); // beta^2 - assumes RLWE rank is 1
-
         // scaling factor for the mask/body elements
         let delta = transcript.squeeze(1)[0];
 
         let c_prime = m_rq.mat_rlwe_vec_mul(&c);
 
         // assumes RLWE rank is 1
-        // TODO: can remove clone here by taking (moving) mask vector
-        let a_prime = c_prime
-            .par_iter()
-            .map(|ct| ct.get_ring_element(0).unwrap().coeffs.clone())
-            .flatten()
-            .collect::<Vec<F::BasePrimeField>>();
+        let (masks, bodies): (Vec<_>, Vec<_>) =
+            c_prime.into_iter().map(|ct| ct.get_components()).unzip();
 
-        // only retrieve first coefficient of the body of the result (sample extraction)
-        let b_prime = c_prime
-            .par_iter()
-            .map(|ct| ct.get_ring_element(1).unwrap().coeffs[0])
-            .collect::<Vec<F::BasePrimeField>>();
+        let a_prime: Vec<F::BasePrimeField> = masks
+            .into_iter()
+            .flat_map(|mask| mask.into_iter().flat_map(|m| m.coeffs))
+            .collect();
+
+        // sample extracted LWE body elements
+        let b_prime: Vec<F::BasePrimeField> =
+            bodies.into_iter().map(|body| body.coeffs[0]).collect();
 
         let mut c_prime_bytes_to_absorb = vec![];
         for a_prime_i in a_prime.iter() {
@@ -117,19 +112,6 @@ where
         let sc1_num_vars = (D * m_rq.width()).ilog2() as usize; // first sumcheck has log n + log D free variables
 
         // assumes RLWE rank is 1
-        // let c_batched = c
-        //     .par_iter()
-        //     .map(|ct| {
-        //         ct.get_ring_element(0)
-        //             .unwrap()
-        //             .coeffs
-        //             .iter()
-        //             .map(|c0| beta[0].mul_by_base_prime_field(c0))
-        //             .collect::<Vec<F>>()
-        //     })
-        //     .flatten()
-        //     .collect::<Vec<F>>();
-
         let a_mle_evals = c
             .iter()
             .flat_map(|ct| {
@@ -176,34 +158,25 @@ where
 
         let (sigma_outer, sigma_inner) = sigma.split_at(m_rq.width().ilog2() as usize);
 
-        // Compute a(sigma) and b(sigma) for SC2 batching coefficients.
-        // This ensures sc2_claim = b_eval * N_body(sigma) + delta * a_eval * N_mask(sigma)
-        //                        = sc1_final_claim, making the link between SC1 and SC2 trivial.
+        // Compute a(sigma) and b(sigma) for second sumcheck batching coefficients.
         let tensor_sigma = tensor(&sigma);
-        let a_eval: F = c
+
+        // TODO: can probably remove clone here
+        let a_sigma = c
             .iter()
-            .flat_map(|ct| {
-                ct.get_ring_element(0)
-                    .unwrap()
-                    .coeffs
-                    .iter()
-                    .map(|c| F::from_base_prime_field(*c))
-            })
+            .map(|ct| ct.get_ring_element(0).unwrap().coeffs.clone())
+            .flatten()
             .zip(tensor_sigma.iter())
-            .map(|(a, s)| a * s)
-            .sum();
-        let b_eval: F = c
+            .map(|(c, s)| s.mul_by_base_prime_field(&c))
+            .sum::<F>();
+
+        let b_sigma = c
             .iter()
-            .flat_map(|ct| {
-                ct.get_ring_element(1)
-                    .unwrap()
-                    .coeffs
-                    .iter()
-                    .map(|c| F::from_base_prime_field(*c))
-            })
+            .map(|ct| ct.get_ring_element(1).unwrap().coeffs.clone())
+            .flatten()
             .zip(tensor_sigma.iter())
-            .map(|(b, s)| b * s)
-            .sum();
+            .map(|(c, s)| s.mul_by_base_prime_field(&c))
+            .sum::<F>();
 
         let m_crt_mle_partially_evaluated =
             compute_m_crt_mle_partial_eval::<D, F>(m_rq_crt, &row_lin_comb, sigma_outer);
@@ -216,9 +189,11 @@ where
             m_crt_mle_partially_evaluated.clone(),
             f_mle_partially_evaluated.clone(),
         ];
-        // TODO: change this
+
+        // the first row of F' is just 1/d mod q repeated d times.
+        let d_inv = F::from(D as u64).inverse().unwrap();
         let fpr_body_mle_partially_evaluated =
-            compute_fpr_mle_partial_eval::<D, F>(vec![F::zero(); rho_inner.len()].as_slice());
+            MultilinearPolynomial::new(vec![d_inv; D], D.ilog2() as usize);
 
         let sc2_body_mles = vec![
             fpr_body_mle_partially_evaluated,
@@ -228,11 +203,11 @@ where
 
         let sc2_mask_claim = sum_over_boolean_hypercube(&sc2_mask_mles);
         let sc2_body_claim = sum_over_boolean_hypercube(&sc2_body_mles);
-        let sc2_claim = b_eval * sc2_body_claim + delta * a_eval * sc2_mask_claim;
+        let sc2_claim = b_sigma * sc2_body_claim + delta * a_sigma * sc2_mask_claim;
         let (sc2_proof, tau) = prove(
             sc2_claim,
             &mut vec![sc2_body_mles, sc2_mask_mles],
-            &[b_eval, delta * a_eval],
+            &[b_sigma, delta * a_sigma],
             D.ilog2() as usize,
             transcript,
         );
