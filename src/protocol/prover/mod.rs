@@ -1,28 +1,24 @@
-use std::{marker::PhantomData, ops::Mul};
+use std::marker::PhantomData;
 
-use ark_ff::{FftField, Field, PrimeField};
+use ark_ff::{FftField, Field};
 use ark_serialize::CanonicalSerialize;
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 
 use crate::{
     arith::{
         cyclotomic_ring::CyclotomicRing,
-        field::{Field7, Field7_2},
         linalg::Matrix,
         ntt::{ntt::Ntt, tfhe_based_ntt::TfheBasedNtt},
-        polynomial_ring::PolynomialRing,
     },
     protocol::{
         Proof,
-        pcs::whir::Whir,
         sumcheck::{multilinear::MultilinearPolynomial, prove},
         transcript::Blake3Transcript,
         utils::{
-            build_eq_poly, compute_f_mle_partial_eval, compute_fpr_mle_partial_eval,
-            sum_over_boolean_hypercube, tensor,
+            compute_f_mle_partial_eval, compute_fpr_mle_partial_eval, sum_over_boolean_hypercube,
+            tensor,
         },
     },
-    rand::get_rng,
     rlwe::RLWE,
 };
 
@@ -119,7 +115,6 @@ where
             .flat_map(|mask| mask.into_iter().flat_map(|m| m.coeffs))
             .collect();
 
-        // sample extracted LWE body elements
         let b: Vec<F::BasePrimeField> = bodies.into_iter().flat_map(|body| body.coeffs).collect();
 
         // assumes RLWE rank is 1
@@ -174,7 +169,7 @@ where
             f_mle_partially_evaluated.clone(),
         ];
 
-        // since F' for the body sumcheck is partially evaluated at \vec 0,
+        // since F' is partially evaluated at \vec 0 for the body sumcheck,
         // the partial evaluation is just the first row of F',
         // which is just 1/d mod q repeated d times.
         let d_inv = F::from(D as u64).inverse().unwrap();

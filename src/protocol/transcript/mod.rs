@@ -53,7 +53,7 @@ impl<F: Field> Blake3Transcript<F> {
 
         let ext_deg = F::extension_degree() as usize;
 
-        // TODO: This assumes the field elements are 64 bits
+        // Warning: this assumes the field elements are 64 bits
         let mut output = vec![0u8; 8 * ext_deg * num];
 
         output_reader.fill(&mut output);

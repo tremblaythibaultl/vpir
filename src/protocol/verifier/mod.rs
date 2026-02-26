@@ -7,9 +7,8 @@ use crate::{
         pcs::whir::Whir,
         sumcheck::multilinear::MultilinearPolynomial,
         transcript::Blake3Transcript,
-        utils::{build_eq_poly, compute_f_mle_partial_eval, compute_fpr_mle_partial_eval, tensor},
+        utils::{compute_f_mle_partial_eval, compute_fpr_mle_partial_eval, tensor},
     },
-    rand::get_rng,
     rlwe::RLWE,
 };
 use ark_ff::{FftField, Field};
@@ -48,7 +47,7 @@ where
     pub fn verify(
         m_rq: &Matrix<CyclotomicRing<D, F::BasePrimeField>>,
         transcript: &mut Blake3Transcript<F>,
-        c: &Vec<RLWE<CyclotomicRing<D, F::BasePrimeField>>>,
+        c: Vec<RLWE<CyclotomicRing<D, F::BasePrimeField>>>,
         proof: &Proof<D, F>,
     ) -> Result<Vec<F>, ()> {
         let mut c_bytes_to_absorb = vec![];
@@ -58,10 +57,6 @@ where
             el.serialize(&mut c_bytes_to_absorb).unwrap();
         }
         transcript.absorb_bytes_par(&c_bytes_to_absorb);
-
-        // scaling factor for the mask elements
-        // let beta = transcript.squeeze(1);
-        // beta.push(beta[0] * beta[0]); // beta^2 - assumes RLWE rank is 1
 
         // scaling factor for the mask/body elements
         let delta = transcript.squeeze(1)[0];
@@ -85,30 +80,15 @@ where
         let sc1_num_vars = (D * m_rq.width()).ilog2() as usize; // first sumcheck has log n + log D free variables
         let sc2_num_vars = D.ilog2() as usize; // second sumcheck has log D free variables
 
-        println!("@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@");
-
         let (sc1_original_claim, sc1_final_claim, sigma) = proof
             .sc1_proof
             .verify(sc1_num_vars, 2, transcript)
             .map_err(|_| ())?;
 
-        println!("@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@");
         // compute a_prime(rho) and b_prime(rho_outer)
         let (rho_outer, rho_inner) = rho.split_at(m_rq.height().ilog2() as usize);
         let tensor_rho = tensor(&rho);
         let tensor_rho_outer = tensor(&rho_outer);
-
-        // let c_prime_batched_eval = c_prime_batched
-        //     .iter()
-        //     .zip(&tensor_rho)
-        //     .map(|(c, r)| *r * c)
-        //     .sum::<F>();
-
-        println!(
-            "a_prime len: {}, tensor_rho len: {}",
-            proof.a_prime.len(),
-            tensor_rho.len()
-        );
 
         let a_prime_eval = proof
             .a_prime
@@ -116,14 +96,6 @@ where
             .zip(&tensor_rho)
             .map(|(a, r)| r.mul_by_base_prime_field(a))
             .sum::<F>();
-
-        println!("a_prime_eval: {:?}", a_prime_eval);
-
-        println!(
-            "b_prime len: {}, tensor_rho_outer len: {}",
-            proof.b_prime.len(),
-            tensor_rho_outer.len()
-        );
 
         let b_prime_eval = proof
             .b_prime
@@ -156,27 +128,26 @@ where
             .map(|(eval, t)| *eval * *t)
             .sum::<F>();
 
-        let fpr_body_mle_eval =
-            compute_fpr_mle_partial_eval::<D, F>(vec![F::zero(); rho_inner.len()].as_slice())
-                .evals()
-                .iter()
-                .zip(&tensor_tau)
-                .map(|(eval, t)| *eval * *t)
-                .sum::<F>();
+        // since F' is partially evaluated at \vec 0 for the body sumcheck,
+        // the partial evaluation is just the first row of F',
+        // which is just 1/d mod q repeated d times.
+        let d_inv = F::from(D as u64).inverse().unwrap();
+        let fpr_body_mle_eval = tensor_tau.iter().map(|t| *t * d_inv).sum::<F>();
 
         // Compute a(sigma) and b(sigma) from the input ciphertext
-        // TODO: can probably remove clone here
-        let a_sigma = c
-            .iter()
-            .map(|ct| ct.get_ring_element(0).unwrap().coeffs.clone())
+        let (masks, bodies): (Vec<_>, Vec<_>) = c.into_iter().map(|ct| ct.get_components()).unzip();
+
+        let a_sigma = masks
+            .into_iter()
+            .map(|mask| mask.into_iter().flat_map(|m| m.coeffs))
             .flatten()
             .zip(tensor_sigma.iter())
             .map(|(c, s)| s.mul_by_base_prime_field(&c))
             .sum::<F>();
 
-        let b_sigma = c
-            .iter()
-            .map(|ct| ct.get_ring_element(1).unwrap().coeffs.clone())
+        let b_sigma = bodies
+            .into_iter()
+            .map(|body| body.coeffs)
             .flatten()
             .zip(tensor_sigma.iter())
             .map(|(c, s)| s.mul_by_base_prime_field(&c))

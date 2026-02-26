@@ -1,23 +1,12 @@
 use std::{
     collections::{HashMap, hash_map::Entry},
-    ptr,
     sync::{Arc, OnceLock, RwLock},
-};
-
-use crate::{
-    arith::ring::Ring,
-    protocol::utils::{get_omega, tensor},
 };
 
 use ark_ff::{Field, PrimeField};
 use tfhe_ntt::prime64::Plan;
-use whir::poly_utils::coeffs;
 
-use crate::arith::{
-    cyclotomic_ring::CyclotomicRing,
-    field::{Field7, Field7_2, Field64},
-    ntt::ntt::Ntt,
-};
+use crate::arith::ntt::ntt::Ntt;
 
 // Inspired by https://github.com/zama-ai/tfhe-rs/blob/5fa8cc8563cfd87fba4ad1a0421df648c7cfeb82/tfhe/src/core_crypto/commons/math/ntt/ntt64.rs
 // Key is (D, modulus).
@@ -120,7 +109,7 @@ impl Ntt for TfheBasedNtt {
         let polynomial_size = crt.len();
         let plan = Self::ntt_plan_64::<F>(polynomial_size);
 
-        let mut poly_u64 = crt
+        let poly_u64 = crt
             .iter()
             .map(|c| c.into_bigint().as_ref()[0])
             .collect::<Vec<u64>>();
@@ -295,84 +284,97 @@ impl Ntt for TfheBasedNtt {
     }
 }
 
-#[test]
-fn test_linear_ntts() {
-    type F = Field64;
-    let rho = vec![
-        F::from(3u64),
-        F::from(4u64),
-        F::from(5u64),
-        F::from(6u64),
-        F::from(7u64),
-        F::from(8u64),
-        F::from(9u64),
-        F::from(11u64),
-        F::from(12u64),
-        F::from(14u64),
-    ];
+#[cfg(test)]
+mod test {
+    use ark_ff::Field;
 
-    let d = 1024;
+    use crate::{
+        arith::{
+            field::Field64,
+            ntt::{ntt::Ntt, tfhe_based_ntt::TfheBasedNtt},
+        },
+        protocol::utils::{get_omega, tensor},
+    };
 
-    let tensor_rho = tensor(&rho);
+    #[test]
+    fn test_linear_ntts() {
+        type F = Field64;
+        let rho = vec![
+            F::from(3u64),
+            F::from(4u64),
+            F::from(5u64),
+            F::from(6u64),
+            F::from(7u64),
+            F::from(8u64),
+            F::from(9u64),
+            F::from(11u64),
+            F::from(12u64),
+            F::from(14u64),
+        ];
 
-    // These are the primitive 2d-th roots of unity that match the ones used by tfhe-ntt
-    // For p = 2^64 - 2^32 + 1 (Goldilocks prime)
-    let log_d = rho.len();
-    let omega = get_omega(log_d);
+        let d = 1024;
 
-    // the powers of omega are precomputed for efficiency
+        let tensor_rho = tensor(&rho);
 
-    let mut powers_of_omega_1 = Vec::<Vec<F>>::with_capacity(log_d);
-    for i in 0..log_d {
-        let layer_root = omega.pow([d >> (i + 1)]);
-        let mut layer_powers = vec![F::from(0u64); 1 << i];
-        for j in (0..(1 << i)).rev() {
-            layer_powers[j as usize] = layer_root.inverse().unwrap().pow([2 * j + 1]);
+        // These are the primitive 2d-th roots of unity that match the ones used by tfhe-ntt
+        // For p = 2^64 - 2^32 + 1 (Goldilocks prime)
+        let log_d = rho.len();
+        let omega = get_omega(log_d);
+
+        // the powers of omega are precomputed for efficiency
+
+        let mut powers_of_omega_1 = Vec::<Vec<F>>::with_capacity(log_d);
+        for i in 0..log_d {
+            let layer_root = omega.pow([d >> (i + 1)]);
+            let mut layer_powers = vec![F::from(0u64); 1 << i];
+            for j in (0..(1 << i)).rev() {
+                layer_powers[j as usize] = layer_root.inverse().unwrap().pow([2 * j + 1]);
+            }
+            powers_of_omega_1.push(layer_powers);
         }
-        powers_of_omega_1.push(layer_powers);
+
+        let a = TfheBasedNtt::linear_tensor_fpr(&rho, &powers_of_omega_1);
+
+        let scaled_tensor_rho = tensor_rho
+            .iter()
+            .map(|&x| x * F::from(d).inverse().unwrap())
+            .collect::<Vec<F>>();
+
+        let mut fwd_scaled_tensor_rho = TfheBasedNtt::fwd_over_field(&scaled_tensor_rho);
+        fwd_scaled_tensor_rho.reverse();
+
+        assert_eq!(a, fwd_scaled_tensor_rho);
+
+        let mut powers_of_omega_2 = Vec::<Vec<F>>::with_capacity(log_d);
+        for i in 0..log_d {
+            let layer_root = omega.pow([d >> (i + 1)]);
+            let mut layer_powers = vec![F::from(0u64); 1 << i];
+            for j in (0..(1 << i)).rev() {
+                layer_powers[j as usize] = layer_root.pow([2 * j + 1]);
+            }
+            powers_of_omega_2.push(layer_powers);
+        }
+
+        let b = TfheBasedNtt::linear_f_tensor(&rho, &powers_of_omega_2);
+        let fwd_tensor_rho = TfheBasedNtt::fwd_over_field(&tensor_rho);
+
+        assert_eq!(b, fwd_tensor_rho);
     }
 
-    let a = TfheBasedNtt::linear_tensor_fpr(&rho, &powers_of_omega_1);
+    #[test]
+    fn test_tfhe_ntt_omega() {
+        type F = Field64;
 
-    let scaled_tensor_rho = tensor_rho
-        .iter()
-        .map(|&x| x * F::from(d).inverse().unwrap())
-        .collect::<Vec<F>>();
+        for log_d in [4_usize, 5, 6, 10, 11, 12] {
+            let d = 1 << log_d;
 
-    let mut fwd_scaled_tensor_rho = TfheBasedNtt::fwd_over_field(&scaled_tensor_rho);
-    fwd_scaled_tensor_rho.reverse();
+            let mut poly = vec![F::from(0_u64); d];
+            poly[1] = F::from(1_u64);
 
-    assert_eq!(a, fwd_scaled_tensor_rho);
+            let ntt_result = TfheBasedNtt::fwd::<F>(&poly);
 
-    let mut powers_of_omega_2 = Vec::<Vec<F>>::with_capacity(log_d);
-    for i in 0..log_d {
-        let layer_root = omega.pow([d >> (i + 1)]);
-        let mut layer_powers = vec![F::from(0u64); 1 << i];
-        for j in (0..(1 << i)).rev() {
-            layer_powers[j as usize] = layer_root.pow([2 * j + 1]);
+            println!("\nd = {} (log_d = {}):", d, log_d);
+            println!("  Inferred omega (2d-th root): {:?}", ntt_result[0]);
         }
-        powers_of_omega_2.push(layer_powers);
-    }
-
-    let b = TfheBasedNtt::linear_f_tensor(&rho, &powers_of_omega_2);
-    let fwd_tensor_rho = TfheBasedNtt::fwd_over_field(&tensor_rho);
-
-    assert_eq!(b, fwd_tensor_rho);
-}
-
-#[test]
-fn test_tfhe_ntt_omega() {
-    type F = Field64;
-
-    for log_d in [4_usize, 5, 6, 10, 11, 12] {
-        let d = 1 << log_d;
-
-        let mut poly = vec![F::from(0_u64); d];
-        poly[1] = F::from(1_u64);
-
-        let ntt_result = TfheBasedNtt::fwd::<F>(&poly);
-
-        println!("\nd = {} (log_d = {}):", d, log_d);
-        println!("  Inferred omega (2d-th root): {:?}", ntt_result[0]);
     }
 }

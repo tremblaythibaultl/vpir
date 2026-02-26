@@ -1,3 +1,5 @@
+use std::ops::Neg;
+
 use ark_ff::{Field, UniformRand};
 use criterion::{BatchSize, BenchmarkId, Criterion, criterion_group, criterion_main};
 use matvecmul::{
@@ -15,7 +17,7 @@ use matvecmul::{
         verifier::Verifier,
     },
     rand::get_rng,
-    rlwe::{RLWE, decrypt, encrypt},
+    rlwe::{LWE, RLWE, encrypt, lwe_decrypt},
 };
 use rayon::{
     iter::{IntoParallelRefIterator, ParallelIterator},
@@ -201,10 +203,22 @@ fn bench_prover_computation(c: &mut Criterion) {
             // Preprocess once per parameter combination, then measure prove.
             let (m, _, _, _, c) = setup_benchmark_data(t, h);
 
-            let (m_rq, m_rq_crt, mut transcript) = Prover::<D, F2>::preprocess(&m);
+            let (m_rq, m_rq_crt, transcript) = Prover::<D, F2>::preprocess(&m);
 
             group.bench_with_input(id, &(t, h), move |b, _| {
-                b.iter(|| Prover::<D, F2>::prove(&m_rq, &m_rq_crt, &mut transcript, &c, true));
+                b.iter_batched(
+                    || (c.clone(), transcript.clone()),
+                    |(c_clone, mut transcript_clone)| {
+                        Prover::<D, F2>::prove(
+                            &m_rq,
+                            &m_rq_crt,
+                            &mut transcript_clone,
+                            c_clone,
+                            true,
+                        )
+                    },
+                    BatchSize::LargeInput,
+                );
             });
         }
     }
@@ -220,10 +234,22 @@ fn bench_prover_computation_without_pcs(c: &mut Criterion) {
             // Preprocess once per parameter combination, then measure prove.
             let (m, _, _, _, c) = setup_benchmark_data(t, h);
 
-            let (m_rq, m_rq_crt, mut transcript) = Prover::<D, F2>::preprocess(&m);
+            let (m_rq, m_rq_crt, transcript) = Prover::<D, F2>::preprocess(&m);
 
             group.bench_with_input(id, &(t, h), move |b, _| {
-                b.iter(|| Prover::<D, F2>::prove(&m_rq, &m_rq_crt, &mut transcript, &c, false));
+                b.iter_batched(
+                    || (c.clone(), transcript.clone()),
+                    |(c_clone, mut transcript_clone)| {
+                        Prover::<D, F2>::prove(
+                            &m_rq,
+                            &m_rq_crt,
+                            &mut transcript_clone,
+                            c_clone,
+                            false,
+                        )
+                    },
+                    BatchSize::LargeInput,
+                );
             });
         }
     }
@@ -240,15 +266,29 @@ fn bench_result_decryption(c: &mut Criterion) {
 
             let (m_rq, m_rq_crt, mut transcript) = Prover::<D, F2>::preprocess(&m);
 
-            let proof = Prover::<D, F2>::prove(&m_rq, &m_rq_crt, &mut transcript, &c, true);
+            let proof = Prover::<D, F2>::prove(&m_rq, &m_rq_crt, &mut transcript, c, true);
 
             group.bench_with_input(id, &(t, h), |b, _| {
                 b.iter(|| {
                     proof
-                        .c_prime
-                        .par_iter()
-                        .map(|c| decrypt::<D, P, F>(&sk, c)[0])
-                        .collect::<Vec<_>>()
+                        .a_prime
+                        .chunks(D)
+                        .zip(proof.b_prime.iter())
+                        .map(|(a, b)| {
+                            let mut reordered_a = Vec::<F>::with_capacity(D);
+                            reordered_a.push(a[0]);
+                            a.iter()
+                                .skip(1)
+                                .rev()
+                                .for_each(|a_i| reordered_a.push(a_i.neg()));
+
+                            let lwe = LWE {
+                                mask: reordered_a,
+                                body: *b,
+                            };
+                            lwe_decrypt::<D, P, F>(&sk[0].coeffs, &lwe)
+                        })
+                        .collect::<Vec<F>>()
                 })
             });
         }
@@ -266,7 +306,8 @@ fn bench_verifier_computation(c: &mut Criterion) {
 
             let (m_rq, m_rq_crt, mut prover_transcript) = Prover::<D, F2>::preprocess(&m);
 
-            let proof = Prover::<D, F2>::prove(&m_rq, &m_rq_crt, &mut prover_transcript, &c, true);
+            let proof =
+                Prover::<D, F2>::prove(&m_rq, &m_rq_crt, &mut prover_transcript, c.clone(), true);
 
             // let field_elt_size = F2::field_size_in_bits() / 8;
             // let sumcheck_1_size = proof.sc1_proof.size_in_bytes();
@@ -278,10 +319,19 @@ fn bench_verifier_computation(c: &mut Criterion) {
             let (m_rq, verifier_transcript) = Verifier::<D, F2>::preprocess(&m);
 
             group.bench_with_input(id, &(t, h), |b, _| {
-                b.iter(|| {
-                    Verifier::<D, F2>::verify(&m_rq, &mut verifier_transcript.clone(), &c, &proof)
+                b.iter_batched(
+                    || (c.clone(), verifier_transcript.clone()),
+                    |(c_clone, mut verifier_transcript_clone)| {
+                        Verifier::<D, F2>::verify(
+                            &m_rq,
+                            &mut verifier_transcript_clone,
+                            c_clone,
+                            &proof,
+                        )
                         .unwrap()
-                })
+                    },
+                    BatchSize::LargeInput,
+                )
             });
             // println!("Proof size (in bytes): {}", proof_size);
         }

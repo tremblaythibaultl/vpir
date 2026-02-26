@@ -8,11 +8,11 @@ mod test {
     use matvecmul::{
         arith::{
             cyclotomic_ring::CyclotomicRing,
-            field::{Field7, Field7_2, Field64, Field64_2},
+            field::{Field64, Field64_2},
             linalg::Matrix,
         },
         protocol::{prover::Prover, verifier::Verifier},
-        rlwe::{LWE, encrypt, lwe_decrypt, rlwe_decrypt},
+        rlwe::{LWE, encrypt, lwe_decrypt},
     };
 
     #[test]
@@ -86,7 +86,7 @@ mod test {
 
         let (m_rq, mut transcript) = Verifier::<D, F2>::preprocess(&m);
 
-        let verifier_res = Verifier::<D, F2>::verify(&m_rq, &mut transcript, &c, &proof);
+        let verifier_res = Verifier::<D, F2>::verify(&m_rq, &mut transcript, c, &proof);
 
         assert!(verifier_res.is_ok());
     }
