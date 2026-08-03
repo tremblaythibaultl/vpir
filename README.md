@@ -1,4 +1,5 @@
-This repository provides an implementation of a verifiable plaintext matrix-private vector protocol.
+This repo holds code that implements a maliciously-secure (verifiable) Private Information Retrieval (PIR) protocol.
+This code is an adaptation of that at [matvecmul](https://github.com/tremblaythibaultl/matvecmul).
 
 __WARNING__ : This code was developped for academic purposes and is not ready for production use.
 
@@ -36,29 +37,20 @@ cargo bench --bench bench | tee <filename>
 ```
 from the project root. This will save the benchmark results to the `<filename>` file.
 
-The results can then be compiled and visualized using the provided Python script:
-```bash
-cd scripts
-python3 gen_plots.py <filename>
-```
-This will generate `pgfplots` plots from the benchmarks.
-The plots can be compiled by using your favourite LaTeX compiler to compile the [`main.tex`](scripts/main.tex) file.
-
 ### Code structure
 
 - The [`arith`](src/arith) module defines the fields used in the protocol and provides arithmetic primitives related to (cyclotomic) polynomial rings and linear algebra.
 - The [`rlwe`](src/rlwe) module provides basic functionalities related to Regev-style Ring-LWE encryption.
 - The [`protocol`](src/protocol) module is divided into several submodules, as follows:
     - [`sumcheck`](src/protocol/sumcheck) provides an implementation of the sumcheck protocol for a product of linear sumchecks, inspired by the [Libra](https://doi.org/10.1007/978-3-030-26954-8_24) paper;
-    - [`prover`](src/protocol/prover) and [`verifier`](src/protocol/verifier) respectively implement the SNARG protocol prover and verifier;
+    - [`prover`](src/protocol/prover) and [`verifier`](src/protocol/verifier) respectively implement the SNARG protocol prover and verifier, as described in the paper;
     - [`transcript`](src/protocol/transcript/) implements a Fiat-Shamir transcript using BLAKE3;
     - [`pcs`](src/protocol/pcs/) provides a wrapper around the [WHIR](https://github.com/WizardOfMenlo/whir) polynomial commitment scheme.
-- The [`scripts`](scripts) folder provides Python utilities to interpret measures collected in benchmarks.
 
 ### Cryptographic parameters
 Parameters related to the finite fields ($q$ extension degree) are defined in [`field.rs`](src/arith/field.rs).
 Those specific to RLWE ciphertexts ($\sigma, \kappa$) are defined in the [`rlwe`](src/rlwe/mod.rs) module.
-The rest ($N, m, n, p$) are defined directly in the [`functionality_bench.rs`](benches/functionality_bench.rs) file.
+The rest are defined directly in the [`bench.rs`](benches/bench.rs) file.
 
 There is no need to change the parameters to reproduce the results presented in the paper. 
 Executing the benchmark routine as described above will iterate through all relevant parameter sets.
