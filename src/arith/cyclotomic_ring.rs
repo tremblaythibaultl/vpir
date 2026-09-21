@@ -85,6 +85,25 @@ impl<const D: usize, F: PrimeField, N: Ntt + Clone + Default> CyclotomicRing<D, 
         }
     }
 
+    /// Uniform ternary coefficients in {-1, 0, 1}; the secret-key distribution assumed by the
+    /// lattice-estimator figures in the paper (Table 3 / Table 6).
+    pub fn get_random_ter() -> Self {
+        let mut rng = get_rng();
+
+        let coeffs = (0..D)
+            .map(|_| match rng.gen_range(0..3u8) {
+                0 => F::zero(),
+                1 => F::one(),
+                _ => -F::one(),
+            })
+            .collect();
+
+        Self {
+            coeffs,
+            _ntt: PhantomData,
+        }
+    }
+
     pub fn get_random_bin() -> Self {
         let mut rng = get_rng();
 

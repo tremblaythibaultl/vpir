@@ -54,6 +54,21 @@ pub const M: &[usize] = &[
 pub type F = Field64;
 pub type F2 = Field64_2;
 
+/// Shapes to benchmark: `BENCH_SHAPES="1:8192,1:4096"` (t:h pairs) overrides the full N x M grid,
+/// so a single paper shape can be measured without editing the constants.
+fn shapes() -> Vec<(usize, usize)> {
+    if let Ok(v) = std::env::var("BENCH_SHAPES") {
+        return v
+            .split(',')
+            .map(|p| {
+                let (t, h) = p.split_once(':').expect("BENCH_SHAPES entries are t:h");
+                (t.trim().parse().unwrap(), h.trim().parse().unwrap())
+            })
+            .collect();
+    }
+    N.iter().flat_map(|&t| M.iter().map(move |&h| (t, h))).collect()
+}
+
 fn setup_benchmark_data(
     t: usize,
     height: usize,
@@ -96,8 +111,8 @@ fn bench_whir_prover(c: &mut Criterion) {
     let mut rng = get_rng();
 
     let mut group = c.benchmark_group("whir_prover");
-    for &t in N.iter() {
-        for &h in M.iter() {
+    for (t, h) in shapes() {
+        {
             // Number of variables for M~ is log2(D * t * height). We assume D*height is a power of two or
             // the workload is padded to the next power of two for the dummy MLE.
             let m_mle_num_vars = (D * t * h).next_power_of_two().ilog2() as usize;
@@ -134,8 +149,8 @@ fn bench_whir_prover(c: &mut Criterion) {
 
 fn bench_plaintext_matvec(c: &mut Criterion) {
     let mut group = c.benchmark_group("plaintext_matvec");
-    for &t in N.iter() {
-        for &h in M.iter() {
+    for (t, h) in shapes() {
+        {
             let id = BenchmarkId::new("plaintext_matvec", format!("T{}_H{}", t, h));
             group.bench_with_input(id, &(t, h), |b, &(t, h)| {
                 b.iter_batched(
@@ -174,8 +189,8 @@ fn bench_plaintext_matvec(c: &mut Criterion) {
 
 fn bench_vector_encryption(c: &mut Criterion) {
     let mut group = c.benchmark_group("vector_encryption");
-    for &t in N.iter() {
-        for &h in M.iter() {
+    for (t, h) in shapes() {
+        {
             let id = BenchmarkId::new("vector_encryption", format!("T{}_H{}", t, h));
             group.bench_with_input(id, &(t, h), |b, &(t, h)| {
                 b.iter_batched(
@@ -198,8 +213,8 @@ fn bench_vector_encryption(c: &mut Criterion) {
 
 fn bench_prover_computation(c: &mut Criterion) {
     let mut group = c.benchmark_group("prover_computation");
-    for &t in N.iter() {
-        for &h in M.iter() {
+    for (t, h) in shapes() {
+        {
             let id = BenchmarkId::new("prover_computation", format!("T{}_H{}", t, h));
 
             // Preprocess once per parameter combination, then measure prove.
@@ -232,8 +247,8 @@ fn bench_prover_computation(c: &mut Criterion) {
 
 fn bench_prover_computation_without_pcs(c: &mut Criterion) {
     let mut group = c.benchmark_group("no_pcs");
-    for &t in N.iter() {
-        for &h in M.iter() {
+    for (t, h) in shapes() {
+        {
             let id = BenchmarkId::new("no_pcs", format!("T{}_H{}", t, h));
 
             // Preprocess once per parameter combination, then measure prove.
@@ -266,8 +281,8 @@ fn bench_prover_computation_without_pcs(c: &mut Criterion) {
 
 fn bench_result_decryption(c: &mut Criterion) {
     let mut group = c.benchmark_group("result_decryption");
-    for &t in N.iter() {
-        for &h in M.iter() {
+    for (t, h) in shapes() {
+        {
             let id = BenchmarkId::new("result_decryption", format!("T{}_H{}", t, h));
 
             let (m, _, _v, sk, c) = setup_benchmark_data(t, h);
@@ -329,8 +344,8 @@ fn bench_result_decryption(c: &mut Criterion) {
 
 fn bench_verifier_computation(c: &mut Criterion) {
     let mut group = c.benchmark_group("verifier_computation");
-    for &t in N.iter() {
-        for &h in M.iter() {
+    for (t, h) in shapes() {
+        {
             let id = BenchmarkId::new("verifier_computation", format!("T{}_H{}", t, h));
 
             let (m, _, _, _sk, c) = setup_benchmark_data(t, h);

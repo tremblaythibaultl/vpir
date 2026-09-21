@@ -1,5 +1,7 @@
 .DS_Store
 /target
+/target-*
+/results
 *.aux
 *.fdb_latexmk
 *.fls
@@ -7,6 +9,3 @@
 *.out
 *.synctex.gz
 *.toc
-scripts/bench_data
-scripts/bench_figs
-scripts/bench_tables

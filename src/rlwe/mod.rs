@@ -6,7 +6,20 @@ use rand_distr::{Distribution, Normal};
 
 // RLWE rank
 pub const K: usize = 1;
-const SIGMA: f64 = 8589934592.0; // 2^33
+// Noise standard deviation. Without a feature: the original 2^33 (100-bit set of the eprint).
+// Paper parameter sets (Table 6, 128-bit security, 2^-64 failure per coefficient):
+//   d10: Round 1 at b=2, d=2^10, sigma = 2^40.8
+//   d11: Round 1 at b>=3, d=2^11, sigma = sigma_max(b=3) = 2^37.8 (any b in 3..8 fits at this d)
+//   d12: Round 2, d=2^12, p=2^24, sigma = 3.2 (2^1.7)
+pub const SIGMA: f64 = if cfg!(feature = "d10") {
+    2e+12 // 2^40.8
+} else if cfg!(feature = "d11") {
+    2e+11 // 2^37.8
+} else if cfg!(feature = "d12") {
+    3.2 // 2^1.7, the minimal width: with p = 2^24 the Round-2 ceiling 64 - log2(2r) - log2(m)/2 - 48 stays above it up to m = 2^20
+} else {
+    8589934592.0 // 2^33
+};
 
 #[derive(Debug, Clone)]
 pub struct RLWE<R> {
@@ -61,7 +74,14 @@ pub fn encrypt<const D: usize, const P: usize, F: PrimeField>(
         let e = normal.sample(&mut rng).round() as i64;
 
         let mu = (delta as u128 * msg[i] as u128) as u64;
-        mu_coeffs.push(F::from(mu.wrapping_add_signed(e)));
+        // Add the signed error in the field. (Adding it modulo 2^64 encodes a negative e as
+        // 2^64 - |e|, which reduces to 2^32 - 1 - |e| mod q and injects a spurious +2^32.)
+        let mu_f = if e >= 0 {
+            F::from(mu) + F::from(e as u64)
+        } else {
+            F::from(mu) - F::from(e.unsigned_abs())
+        };
+        mu_coeffs.push(mu_f);
     }
 
     RLWE {

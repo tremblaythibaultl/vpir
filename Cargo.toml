@@ -28,6 +28,16 @@ criterion = "0.7.0"
 name = "matvec"
 path = "src/bin/main.rs"
 
+[[bin]]
+name = "paper_bench"
+path = "src/bin/paper_bench.rs"
+
+# Parameter-set features for `paper_bench` (mutually exclusive; see src/rlwe/mod.rs for the noise levels).
+[features]
+d10 = []
+d11 = []
+d12 = []
+
 [[bench]]
 name = "bench"
 harness = false
