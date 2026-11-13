@@ -11,7 +11,8 @@ use crate::{
         ntt::{ntt::Ntt, tfhe_based_ntt::TfheBasedNtt},
     },
     protocol::{
-        Proof,
+        BatchedProof, Proof,
+        batch::{Output, absorb_statement, extract_output, gamma_powers},
         pcs::whir::Whir,
         sumcheck::{multilinear::MultilinearPolynomial, prove},
         transcript::Blake3Transcript,
@@ -21,7 +22,7 @@ use crate::{
         },
     },
     rand::get_rng,
-    rlwe::RLWE,
+    rlwe::{K, RLWE},
 };
 
 pub struct Prover<const D: usize, F: FftField> {
@@ -244,6 +245,192 @@ where
         Proof {
             a_prime,
             b_prime,
+            sc1_proof,
+            sc2_proof,
+            m_crt_mle_commitment,
+            m_crt_mle_proof,
+        }
+    }
+
+    /// Batched proof for k queries c_1..c_k against the same matrix: computes the k products
+    /// c'_j = M c_j, then proves all k claims with one sum-check pair and one PCS evaluation proof
+    /// (see `prove_batched_with_outputs`). With one query this is the same relation as `prove`,
+    /// but `prove` is left untouched and remains the k = 1 path.
+    pub fn prove_batched(
+        m_rq: &Matrix<CyclotomicRing<D, F::BasePrimeField>>,
+        m_rq_crt: &Matrix<F::BasePrimeField>,
+        f_powers_of_omega: &[Vec<F>],
+        fpr_powers_of_omega: &[Vec<F>],
+        transcript: &mut Blake3Transcript<F>,
+        c: &[Vec<RLWE<CyclotomicRing<D, F::BasePrimeField>>>],
+        include_pcs: bool,
+    ) -> BatchedProof<D, F> {
+        let outputs = c
+            .iter()
+            .map(|cj| extract_output::<D, F>(m_rq.mat_rlwe_vec_mul(cj)))
+            .collect::<Vec<_>>();
+        Self::prove_batched_with_outputs(
+            m_rq,
+            m_rq_crt,
+            f_powers_of_omega,
+            fpr_powers_of_omega,
+            transcript,
+            c,
+            outputs,
+            include_pcs,
+        )
+    }
+
+    /// Proves the k claims "outputs[j] is the (sample-extracted) answer to c[j]" by absorbing the whole
+    /// statement, squeezing gamma, and running the single-query sum-checks on the combined input
+    /// c* = sum_j gamma^j c_j, whose claimed image is sum_j gamma^j c'_j. The sum-checks only touch the
+    /// input side, so an honest run never needs the combined output; the verifier recombines it.
+    /// Public so that tests can run a cheating prover (honest sum-checks, a false claimed output).
+    pub fn prove_batched_with_outputs(
+        m_rq: &Matrix<CyclotomicRing<D, F::BasePrimeField>>,
+        m_rq_crt: &Matrix<F::BasePrimeField>,
+        f_powers_of_omega: &[Vec<F>],
+        fpr_powers_of_omega: &[Vec<F>],
+        transcript: &mut Blake3Transcript<F>,
+        c: &[Vec<RLWE<CyclotomicRing<D, F::BasePrimeField>>>],
+        outputs: Vec<Output<F::BasePrimeField>>,
+        include_pcs: bool,
+    ) -> BatchedProof<D, F> {
+        let k = c.len();
+        assert!(k >= 1 && outputs.len() == k);
+        let width = m_rq.width();
+        assert!(c.iter().all(|cj| cj.len() == width));
+
+        let mut rng = get_rng();
+
+        let num_vars = m_rq_crt.height().ilog2() as usize + m_rq_crt.width().ilog2() as usize;
+        let m_crt_mle = MultilinearPolynomial::new(m_rq_crt.data.clone(), num_vars);
+        let whir = Whir::<F>::new(num_vars, &mut rng);
+
+        let mut m_crt_mle_commitment = vec![];
+        let witness_and_prover_state = if include_pcs {
+            let (witness, prover_state) = whir.commit(&m_crt_mle);
+            m_crt_mle_commitment.extend_from_slice(prover_state.narg_string());
+            Some((witness, prover_state))
+        } else {
+            None
+        };
+
+        transcript.absorb_bytes(&m_crt_mle_commitment);
+
+        // Statement: all k inputs and all k claimed outputs, then the batching challenge.
+        absorb_statement::<D, F>(transcript, c, &outputs);
+        let gamma = transcript.squeeze(1)[0];
+        let gamma_pows = gamma_powers(gamma, k);
+        let g: &[F] = &gamma_pows;
+
+        let rho = transcript.squeeze((D * m_rq.height()).ilog2() as usize);
+        let (rho_outer, rho_inner) = rho.split_at(m_rq.height().ilog2() as usize);
+
+        // scaling factor for the mask/body elements
+        let delta = transcript.squeeze(1)[0];
+
+        let sc1_num_vars = (D * width).ilog2() as usize;
+
+        // Combined input c* = sum_j gamma^j c_j, over the extension field (assumes RLWE rank 1, as
+        // `prove` does). Coefficient i of block blk of the mask (resp. body) of c*.
+        let combine = |ring_idx: usize| -> Vec<F> {
+            (0..width)
+                .into_par_iter()
+                .flat_map_iter(|blk| {
+                    (0..D).map(move |i| {
+                        let mut acc = F::ZERO;
+                        for (cj, gj) in c.iter().zip(g.iter()) {
+                            acc += gj.mul_by_base_prime_field(
+                                &cj[blk].get_ring_element(ring_idx).unwrap().coeffs[i],
+                            );
+                        }
+                        acc
+                    })
+                })
+                .collect::<Vec<F>>()
+        };
+        let (a_star, b_star) = rayon::join(|| combine(0), || combine(K));
+        let a_mle = MultilinearPolynomial::new(a_star, sc1_num_vars);
+        let b_mle = MultilinearPolynomial::new(b_star, sc1_num_vars);
+
+        let (N_mle_mask_partially_evaluated, N_mle_body_partially_evaluated, row_lin_comb) =
+            compute_n_mle_partial_eval::<D, F>(m_rq_crt, rho_outer, rho_inner);
+
+        let sc1_mask_mles = vec![a_mle, N_mle_mask_partially_evaluated];
+        let sc1_body_mles = vec![b_mle, N_mle_body_partially_evaluated];
+
+        let (sc1_mask_claim, sc1_body_claim) = rayon::join(
+            || sum_over_boolean_hypercube(&sc1_mask_mles),
+            || sum_over_boolean_hypercube(&sc1_body_mles),
+        );
+        let sc1_claim = sc1_body_claim + delta * sc1_mask_claim;
+
+        let mut mle_groups = vec![sc1_body_mles, sc1_mask_mles];
+        let (sc1_proof, sigma) = prove(
+            sc1_claim,
+            &mut mle_groups,
+            &[F::one(), delta],
+            sc1_num_vars,
+            transcript,
+        );
+
+        let b_sigma = mle_groups[0][0].evals()[0];
+        let a_sigma = mle_groups[1][0].evals()[0];
+
+        let (sigma_outer, sigma_inner) = sigma.split_at(width.ilog2() as usize);
+
+        let m_crt_mle_partially_evaluated =
+            compute_m_crt_mle_partial_eval::<D, F>(m_rq_crt, &row_lin_comb, sigma_outer);
+
+        let f_mle_partially_evaluated =
+            compute_f_mle_partial_eval::<D, F>(sigma_inner, f_powers_of_omega);
+        let fpr_mle_partially_evaluated =
+            compute_fpr_mle_partial_eval::<D, F>(rho_inner, fpr_powers_of_omega);
+
+        let d_inv = F::from(D as u64).inverse().unwrap();
+        let fpr_body_mle_partially_evaluated =
+            MultilinearPolynomial::new(vec![d_inv; D], D.ilog2() as usize);
+
+        let sc2_body_mles = vec![
+            fpr_body_mle_partially_evaluated,
+            m_crt_mle_partially_evaluated.clone(),
+            f_mle_partially_evaluated.clone(),
+        ];
+
+        let sc2_mask_mles = vec![
+            fpr_mle_partially_evaluated,
+            m_crt_mle_partially_evaluated,
+            f_mle_partially_evaluated,
+        ];
+
+        let (sc2_mask_claim, sc2_body_claim) = rayon::join(
+            || sum_over_boolean_hypercube(&sc2_mask_mles),
+            || sum_over_boolean_hypercube(&sc2_body_mles),
+        );
+        let sc2_claim = b_sigma * sc2_body_claim + delta * a_sigma * sc2_mask_claim;
+        let (sc2_proof, tau) = prove(
+            sc2_claim,
+            &mut vec![sc2_body_mles, sc2_mask_mles],
+            &[b_sigma, delta * a_sigma],
+            D.ilog2() as usize,
+            transcript,
+        );
+
+        let mut eval_point = Vec::<F>::with_capacity(num_vars);
+        eval_point.extend_from_slice(rho_outer);
+        eval_point.extend_from_slice(sigma_outer);
+        eval_point.extend_from_slice(&tau);
+
+        let m_crt_mle_proof = if include_pcs {
+            let (commitment, prover_state) = witness_and_prover_state.unwrap();
+            Some(whir.prove(commitment, prover_state, &eval_point))
+        } else {
+            None
+        };
+
+        BatchedProof {
+            outputs,
             sc1_proof,
             sc2_proof,
             m_crt_mle_commitment,
