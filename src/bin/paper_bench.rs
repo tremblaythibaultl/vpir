@@ -3,15 +3,17 @@
 //! Build with exactly one of `--features d10 | d11 | d12` (ring dimension 2^10 / 2^11 / 2^12 and the
 //! matching noise, see `rlwe::SIGMA`), then run
 //!
-//!     paper_bench <t> <h> <reps> <log2_p> <entry_bound>
+//!     paper_bench <t> <h> <reps> <log2_p> <entry_bound> [--onehot] [--k <n>] [--tamper-check]
 //!
 //! for a plaintext matrix of `h` rows and `t * D` columns with entries uniform in [0, entry_bound),
 //! an encrypted vector with the same entry bound, plaintext modulus 2^log2_p, and `reps` repetitions.
 //! Round 1 (SciFact): t = 1, h = 8192, log2_p = 13 (b=2) or 15 (b=3), entry_bound = 2^(b-1).
-//! Round 2 (SciFact): t = m/D = 2 at D = 2^12, h = 4096, log2_p = 24, entry_bound = 2^24; the vector is
-//! one-hot (`--onehot`). Correctness of every decrypted result is asserted against the plaintext
+//! Round 2 (SciFact): t = m/D = 2 at D = 2^12, h = 512 (one chunk), log2_p = 24, entry_bound = 2^24; the
+//! vector is one-hot (`--onehot`). Correctness of every decrypted result is asserted against the plaintext
 //! product mod p, so a run also validates the noise level of the parameter set.
-//! One JSON object per run is printed on stdout; progress goes to stderr.
+//! One JSON object per run is printed on stdout; progress goes to stderr. `upload_bytes` and
+//! `response_bytes` are the online communication of the round: ciphertext bodies up, sample-extracted
+//! bodies down; `proof_bytes` is the serialized proof.
 //!
 //! `--k <n>` (default 1) times k queries answered under one batched proof (paper appendix, "Batched
 //! Top-k Retrieval"): k encrypted vectors (one-hot at distinct indices with `--onehot`), k products,
@@ -179,8 +181,10 @@ fn run_with<const P: usize>(t: usize, h: usize, reps: usize, entry_bound: u64, o
             rep, t_keygen_enc[rep], t_matvec[rep], t_prove[rep], t_verify[rep], t_decrypt[rep]
         );
     }
-    let upload_bytes = t * (K + 1) * D * 8;                 // t ciphertexts of K+1 polynomials
-    let response_bytes = h * (K * D + 1) * 8;               // one RLWE mask + extracted body per row, as sent
+    // Online communication of the round (proof counted separately in proof_bytes): the body components
+    // of the t query ciphertexts up, the h sample-extracted bodies down.
+    let upload_bytes = t * D * 8;
+    let response_bytes = h * 8;
     println!(
         "{{\"k\":1,\"D\":{},\"K\":{},\"log2_sigma\":{:.1},\"t\":{},\"h\":{},\"log2_p\":{},\"entry_bound\":{},\"onehot\":{},\"threads\":{},\"reps\":{},\
 \"preprocess_s\":{:.4},\"keygen_encrypt_s\":{:.5},\"matvec_s\":{:.5},\"prove_s\":{:.4},\"verify_s\":{:.5},\"decrypt_s\":{:.5},\
@@ -371,8 +375,9 @@ fn run_batched<const P: usize>(
         }
     }
 
-    let upload_bytes = k * t * (K + 1) * D * 8;             // k queries of t ciphertexts of K+1 polynomials
-    let response_bytes = k * h * (K * D + 1) * 8;           // k answers: one RLWE mask + extracted body per row
+    // Online communication, as in `run_with`, for k queries and k answers.
+    let upload_bytes = k * t * D * 8;
+    let response_bytes = k * h * 8;
     println!(
         "{{\"k\":{},\"D\":{},\"K\":{},\"log2_sigma\":{:.1},\"t\":{},\"h\":{},\"log2_p\":{},\"entry_bound\":{},\"onehot\":{},\"threads\":{},\"reps\":{},\
 \"preprocess_s\":{:.4},\"keygen_encrypt_s\":{:.5},\"matvec_s\":{:.5},\"prove_s\":{:.4},\"verify_s\":{:.5},\"decrypt_s\":{:.5},\
