@@ -12,9 +12,9 @@ pub const K: usize = 1;
 //   d11: Round 1 at b>=3, d=2^11, sigma = sigma_max(b=3) = 2^37.8 (any b in 3..8 fits at this d)
 //   d12: Round 2, d=2^12, p=2^24, sigma = 3.2 (2^1.7)
 pub const SIGMA: f64 = if cfg!(feature = "d10") {
-    2e+12 // 2^40.8
+    1.9143609338e12 // 2^40.8
 } else if cfg!(feature = "d11") {
-    2e+11 // 2^37.8
+    2.3929511673e11 // 2^37.8
 } else if cfg!(feature = "d12") {
     3.2 // 2^1.7, the minimal width: with p = 2^24 the Round-2 ceiling 64 - log2(2r) - log2(m)/2 - 48 stays above it up to m = 2^20
 } else {
