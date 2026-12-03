@@ -11,8 +11,8 @@ use crate::{
         ntt::{ntt::Ntt, tfhe_based_ntt::TfheBasedNtt},
     },
     protocol::{
-        Proof,
-        pcs::whir::Whir,
+        Digest, Proof,
+        pcs::whir::{Whir, WhirCommitment},
         sumcheck::{multilinear::MultilinearPolynomial, prove},
         transcript::Blake3Transcript,
         utils::{
@@ -32,34 +32,66 @@ impl<const D: usize, F> Prover<D, F>
 where
     F: FftField,
 {
+    /// Offline phase. Besides the precomputations, the server commits to the NTT
+    /// representation of the database and outputs the resulting public [`Digest`],
+    /// along with the commitment state required to answer queries.
+    /// The commitment is computed here and only here: all proofs open this commitment.
     pub fn preprocess(
         m: &Matrix<F::BasePrimeField>,
+        include_pcs: bool,
     ) -> (
         Matrix<CyclotomicRing<D, F::BasePrimeField>>,
         Matrix<F::BasePrimeField>,
         Vec<Vec<F>>,
         Vec<Vec<F>>,
+        Digest,
+        Option<WhirCommitment<F>>,
         Blake3Transcript<F>,
     ) {
         // interpret each row as a ring elements and rearrange columns
         let m_rq = m.lift_to_rq::<D>();
 
         // get the NTT representation of every Rq elt in m_rq
-        let m_rq_crt = Matrix::<F::BasePrimeField>::from_vec(
-            m_rq.data.iter().map(|r| r.ntt_fwd()).flatten().collect(),
-            m_rq.width() * D,
-        );
+        // The NTTs are independent and run in parallel. Each one writes to its own
+        // chunk of the output, which preserves the row-major order.
+        let mut m_rq_crt_data = vec![<F::BasePrimeField as ark_ff::AdditiveGroup>::ZERO; m_rq.data.len() * D];
+        m_rq_crt_data
+            .par_chunks_mut(D)
+            .zip(m_rq.data.par_iter())
+            .for_each(|(crt, r)| crt.copy_from_slice(&r.ntt_fwd()));
+        let m_rq_crt = Matrix::<F::BasePrimeField>::from_vec(m_rq_crt_data, m_rq.width() * D);
 
         let f_powers = precompute_f_powers_of_omega::<D, F>();
         let fpr_powers = precompute_fpr_powers_of_omega::<D, F>();
 
-        let mut transcript = Blake3Transcript::<F>::new();
+        let m_crt_mle_commitment = if include_pcs {
+            let num_vars = m_rq_crt.height().ilog2() as usize + m_rq_crt.width().ilog2() as usize;
+            let m_crt_mle = MultilinearPolynomial::new(m_rq_crt.data.clone(), num_vars);
+            let whir = Whir::<F>::new(num_vars, &mut get_rng());
+            Some(whir.commit(&m_crt_mle))
+        } else {
+            None
+        };
 
-        for elem in m.data.iter() {
-            transcript.absorb(&F::from_base_prime_field(*elem))
-        }
+        let digest = Digest {
+            height: m_rq.height(),
+            width: m_rq.width(),
+            m_crt_mle_commitment: m_crt_mle_commitment
+                .as_ref()
+                .map_or(vec![], |commitment| commitment.as_bytes().to_vec()),
+        };
 
-        (m_rq, m_rq_crt, f_powers, fpr_powers, transcript)
+        let transcript = digest.init_transcript::<D, F>();
+
+        (
+            m_rq,
+            m_rq_crt,
+            f_powers,
+            fpr_powers,
+            digest,
+            m_crt_mle_commitment,
+            transcript,
+        )
     }
 
     pub fn prove(
@@ -69,24 +101,9 @@ where
         fpr_powers_of_omega: &[Vec<F>],
         transcript: &mut Blake3Transcript<F>,
         c: Vec<RLWE<CyclotomicRing<D, F::BasePrimeField>>>,
-        include_pcs: bool,
+        m_crt_mle_commitment: Option<&WhirCommitment<F>>,
     ) -> Proof<D, F> {
-        let mut rng = get_rng();
-
         let num_vars = m_rq_crt.height().ilog2() as usize + m_rq_crt.width().ilog2() as usize;
-        let m_crt_mle = MultilinearPolynomial::new(m_rq_crt.data.clone(), num_vars);
-        let whir = Whir::<F>::new(num_vars, &mut rng);
-
-        let mut m_crt_mle_commitment = vec![];
-        let witness_and_prover_state = if include_pcs {
-            let (witness, prover_state) = whir.commit(&m_crt_mle);
-            m_crt_mle_commitment.extend_from_slice(prover_state.narg_string());
-            Some((witness, prover_state))
-        } else {
-            None
-        };
-
-        transcript.absorb_bytes(&m_crt_mle_commitment);
 
         let mut c_bytes_to_absorb = vec![];
         for ct in c.iter() {
@@ -234,19 +251,17 @@ where
         eval_point.extend_from_slice(sigma_outer);
         eval_point.extend_from_slice(&tau);
 
-        let m_crt_mle_proof = if include_pcs {
-            let (commitment, prover_state) = witness_and_prover_state.unwrap();
-            Some(whir.prove(commitment, prover_state, &eval_point))
-        } else {
-            None
-        };
+        // open the commitment output by the offline phase
+        let m_crt_mle_proof = m_crt_mle_commitment.map(|commitment| {
+            let whir = Whir::<F>::new(num_vars, &mut get_rng());
+            whir.open(commitment, &eval_point)
+        });
 
         Proof {
             a_prime,
             b_prime,
             sc1_proof,
             sc2_proof,
-            m_crt_mle_commitment,
             m_crt_mle_proof,
         }
     }

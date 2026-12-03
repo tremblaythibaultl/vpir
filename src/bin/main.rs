@@ -57,8 +57,9 @@ mod test {
 
         // ask the prover to compute the encrypted matrix-vector multiplication and return the result
 
-        let (m_rq, m_rq_crt, f_powers, fpr_powers, mut transcript) =
-            Prover::<D, F2>::preprocess(&m);
+        // offline phase: the server commits to the database and publishes the digest
+        let (m_rq, m_rq_crt, f_powers, fpr_powers, digest, m_crt_mle_commitment, mut transcript) =
+            Prover::<D, F2>::preprocess(&m, true);
 
         let proof = Prover::<D, F2>::prove(
             &m_rq,
@@ -67,7 +68,7 @@ mod test {
             &fpr_powers,
             &mut transcript,
             c.clone(),
-            true,
+            m_crt_mle_commitment.as_ref(),
         );
 
         let res = proof
@@ -93,10 +94,11 @@ mod test {
         // assert correctness of the protocol
         assert_eq!(m_v, *res);
 
-        let (m_rq, f_powers, fpr_powers, mut transcript) = Verifier::<D, F2>::preprocess(&m);
+        // the client only holds the digest
+        let (f_powers, fpr_powers, mut transcript) = Verifier::<D, F2>::preprocess(&digest);
 
         let verifier_res =
-            Verifier::<D, F2>::verify(&m_rq, &f_powers, &fpr_powers, &mut transcript, c, &proof);
+            Verifier::<D, F2>::verify(&digest, &f_powers, &fpr_powers, &mut transcript, c, &proof);
 
         assert!(verifier_res.is_ok());
     }

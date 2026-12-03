@@ -1,9 +1,9 @@
-use std::{marker::PhantomData, time::Instant};
+use std::marker::PhantomData;
 
 use crate::{
-    arith::{cyclotomic_ring::CyclotomicRing, linalg::Matrix},
+    arith::cyclotomic_ring::CyclotomicRing,
     protocol::{
-        Proof,
+        Digest, Proof,
         pcs::whir::Whir,
         transcript::Blake3Transcript,
         utils::{
@@ -25,37 +25,27 @@ impl<const D: usize, F> Verifier<D, F>
 where
     F: FftField,
 {
-    pub fn preprocess(
-        m: &Matrix<F::BasePrimeField>,
-    ) -> (
-        Matrix<CyclotomicRing<D, F::BasePrimeField>>,
-        Vec<Vec<F>>,
-        Vec<Vec<F>>,
-        Blake3Transcript<F>,
-    ) {
-        // interpret each row as a ring elements and rearrange columns
-        let m_rq = m.lift_to_rq::<D>();
-
+    /// The verifier never sees the database: all it holds is the [`Digest`]
+    /// obtained from the offline phase.
+    pub fn preprocess(digest: &Digest) -> (Vec<Vec<F>>, Vec<Vec<F>>, Blake3Transcript<F>) {
         let f_powers = precompute_f_powers_of_omega::<D, F>();
         let fpr_powers = precompute_fpr_powers_of_omega::<D, F>();
 
-        let mut transcript = Blake3Transcript::<F>::new();
+        let transcript = digest.init_transcript::<D, F>();
 
-        for elem in m.data.iter() {
-            transcript.absorb(&F::from_base_prime_field(*elem))
-        }
-        (m_rq, f_powers, fpr_powers, transcript)
+        (f_powers, fpr_powers, transcript)
     }
 
+    /// Verifies `proof` with respect to the stored `digest` and the query `c`.
+    /// `transcript` must be the one output by [`Self::preprocess`] for the same digest.
     pub fn verify(
-        m_rq: &Matrix<CyclotomicRing<D, F::BasePrimeField>>,
+        digest: &Digest,
         f_powers_of_omega: &[Vec<F>],
         fpr_powers_of_omega: &[Vec<F>],
         transcript: &mut Blake3Transcript<F>,
         c: Vec<RLWE<CyclotomicRing<D, F::BasePrimeField>>>,
         proof: &Proof<D, F>,
     ) -> Result<Vec<F>, usize> {
-        transcript.absorb_bytes(&proof.m_crt_mle_commitment);
         // let start_overall = Instant::now();
         let mut c_bytes_to_absorb = vec![];
         for ct in c.iter() {
@@ -97,14 +87,14 @@ where
         // );
 
         // let start = Instant::now();
-        let rho = transcript.squeeze((D * m_rq.height()).ilog2() as usize);
+        let rho = transcript.squeeze((D * digest.height).ilog2() as usize);
         // let after_rho = start.elapsed();
         // println!("Time taken to sample rho: {:?}", after_rho.as_micros());
 
         // scaling factor for the mask/body elements
         let delta = transcript.squeeze(1)[0];
 
-        let sc1_num_vars = (D * m_rq.width()).ilog2() as usize; // first sumcheck has log n + log D free variables
+        let sc1_num_vars = (D * digest.width).ilog2() as usize; // first sumcheck has log n + log D free variables
         let sc2_num_vars = D.ilog2() as usize; // second sumcheck has log D free variables
 
         // let start = Instant::now();
@@ -117,7 +107,7 @@ where
 
         // let start = Instant::now();
         // compute a_prime(rho) and b_prime(rho_outer)
-        let (rho_outer, rho_inner) = rho.split_at(m_rq.height().ilog2() as usize);
+        let (rho_outer, rho_inner) = rho.split_at(digest.height.ilog2() as usize);
         let tensor_rho_outer = tensor(&rho_outer);
         let tensor_rho_inner = tensor(&rho_inner);
         let tensor_rho = kronecker(&tensor_rho_outer, &tensor_rho_inner);
@@ -163,7 +153,7 @@ where
         // println!("Time taken to verify SC2: {:?}", after_sc2.as_micros());
 
         // let start = Instant::now();
-        let (sigma_outer, sigma_inner) = sigma.split_at(m_rq.width().ilog2() as usize);
+        let (sigma_outer, sigma_inner) = sigma.split_at(digest.width.ilog2() as usize);
 
         let tensor_sigma = tensor(&sigma);
         let tensor_tau = tensor(&tau);
@@ -234,21 +224,23 @@ where
         let mut rng = get_rng();
 
         let num_vars =
-            m_rq.height().ilog2() as usize + m_rq.width().ilog2() as usize + D.ilog2() as usize;
+            digest.height.ilog2() as usize + digest.width.ilog2() as usize + D.ilog2() as usize;
 
         let mut eval_point = Vec::<F>::with_capacity(num_vars);
         eval_point.extend_from_slice(rho_outer);
         eval_point.extend_from_slice(sigma_outer);
         eval_point.extend_from_slice(&tau);
 
-        let whir = Whir::<F>::new(num_vars, &mut rng);
-        whir.verify(
-            proof.m_crt_mle_proof.as_ref().expect("PCS not implemented"),
-            &eval_point,
-        )
-        .expect("WHIR proof does not verify");
+        // The evaluation proof must open the commitment of the digest, which the
+        // verifier obtained in the offline phase. Nothing sent along with the proof
+        // is trusted to identify the database.
+        let m_crt_mle_proof = proof.m_crt_mle_proof.as_ref().ok_or(4usize)?;
 
-        let m_eval = proof.m_crt_mle_proof.as_ref().unwrap().claim;
+        let whir = Whir::<F>::new(num_vars, &mut rng);
+        whir.verify(&digest.m_crt_mle_commitment, m_crt_mle_proof, &eval_point)
+            .map_err(|_| 4usize)?;
+
+        let m_eval = m_crt_mle_proof.claim;
 
         // let start = Instant::now();
         let theta_mask_test = fpr_mle_eval * m_eval * f_mle_eval;

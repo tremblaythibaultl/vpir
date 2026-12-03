@@ -43,7 +43,7 @@ from the project root. This will save the benchmark results to the `<filename>` 
 - The [`rlwe`](src/rlwe) module provides basic functionalities related to Regev-style Ring-LWE encryption.
 - The [`protocol`](src/protocol) module is divided into several submodules, as follows:
     - [`sumcheck`](src/protocol/sumcheck) provides an implementation of the sumcheck protocol for a product of linear sumchecks, inspired by the [Libra](https://doi.org/10.1007/978-3-030-26954-8_24) paper;
-    - [`prover`](src/protocol/prover) and [`verifier`](src/protocol/verifier) respectively implement the SNARG protocol prover and verifier, as described in the paper;
+    - [`prover`](src/protocol/prover) and [`verifier`](src/protocol/verifier) respectively implement the SNARG protocol prover and verifier, as described in the paper. `Prover::preprocess` is the offline phase: it commits to the database once and outputs the public `Digest`. The verifier never sees the database: it holds the `Digest` only, and every proof is verified against the commitment it contains;
     - [`transcript`](src/protocol/transcript/) implements a Fiat-Shamir transcript using BLAKE3;
     - [`pcs`](src/protocol/pcs/) provides a wrapper around the [WHIR](https://github.com/WizardOfMenlo/whir) polynomial commitment scheme.
 

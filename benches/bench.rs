@@ -196,6 +196,24 @@ fn bench_vector_encryption(c: &mut Criterion) {
     group.finish();
 }
 
+// Offline phase of the server: NTT of the database and commitment to it (digest computation).
+// This is run once per database, independently of the number of queries.
+fn bench_offline_computation(c: &mut Criterion) {
+    let mut group = c.benchmark_group("offline_computation");
+    for &t in N.iter() {
+        for &h in M.iter() {
+            let id = BenchmarkId::new("offline_computation", format!("T{}_H{}", t, h));
+
+            let (m, _, _, _, _) = setup_benchmark_data(t, h);
+
+            group.bench_with_input(id, &(t, h), |b, _| {
+                b.iter(|| Prover::<D, F2>::preprocess(&m, true));
+            });
+        }
+    }
+    group.finish();
+}
+
 fn bench_prover_computation(c: &mut Criterion) {
     let mut group = c.benchmark_group("prover_computation");
     for &t in N.iter() {
@@ -205,8 +223,9 @@ fn bench_prover_computation(c: &mut Criterion) {
             // Preprocess once per parameter combination, then measure prove.
             let (m, _, _, _, c) = setup_benchmark_data(t, h);
 
-            let (m_rq, m_rq_crt, f_powers, fpr_powers, transcript) =
-                Prover::<D, F2>::preprocess(&m);
+            // The database is committed to once, in the offline phase.
+            let (m_rq, m_rq_crt, f_powers, fpr_powers, _digest, m_crt_mle_commitment, transcript) =
+                Prover::<D, F2>::preprocess(&m, true);
 
             group.bench_with_input(id, &(t, h), move |b, _| {
                 b.iter_batched(
@@ -219,7 +238,7 @@ fn bench_prover_computation(c: &mut Criterion) {
                             &fpr_powers,
                             &mut transcript_clone,
                             c_clone,
-                            true,
+                            m_crt_mle_commitment.as_ref(),
                         )
                     },
                     BatchSize::LargeInput,
@@ -239,8 +258,8 @@ fn bench_prover_computation_without_pcs(c: &mut Criterion) {
             // Preprocess once per parameter combination, then measure prove.
             let (m, _, _, _, c) = setup_benchmark_data(t, h);
 
-            let (m_rq, m_rq_crt, f_powers, fpr_powers, transcript) =
-                Prover::<D, F2>::preprocess(&m);
+            let (m_rq, m_rq_crt, f_powers, fpr_powers, _digest, _, transcript) =
+                Prover::<D, F2>::preprocess(&m, false);
 
             group.bench_with_input(id, &(t, h), move |b, _| {
                 b.iter_batched(
@@ -253,7 +272,7 @@ fn bench_prover_computation_without_pcs(c: &mut Criterion) {
                             &fpr_powers,
                             &mut transcript_clone,
                             c_clone,
-                            false,
+                            None,
                         )
                     },
                     BatchSize::LargeInput,
@@ -272,8 +291,8 @@ fn bench_result_decryption(c: &mut Criterion) {
 
             let (m, _, _v, sk, c) = setup_benchmark_data(t, h);
 
-            let (m_rq, m_rq_crt, f_powers, fpr_powers, mut transcript) =
-                Prover::<D, F2>::preprocess(&m);
+            let (m_rq, m_rq_crt, f_powers, fpr_powers, digest, m_crt_mle_commitment, mut transcript) =
+                Prover::<D, F2>::preprocess(&m, true);
 
             let proof = Prover::<D, F2>::prove(
                 &m_rq,
@@ -282,7 +301,7 @@ fn bench_result_decryption(c: &mut Criterion) {
                 &fpr_powers,
                 &mut transcript,
                 c,
-                true,
+                m_crt_mle_commitment.as_ref(),
             );
 
             let field_elt_size = F2::field_size_in_bits() / 8;
@@ -292,11 +311,10 @@ fn bench_result_decryption(c: &mut Criterion) {
                 .m_crt_mle_proof
                 .as_ref()
                 .map_or(0, |whir_proof| whir_proof.proof.len());
-            //add 64 bytes for the commitment
-            let proof_size =
-                sumcheck_1_size + sumcheck_2_size + m_crt_mle_proof_size 
-                + field_elt_size // Add one elt for the claim
-                + 64; // Add 64 bytes for the commitment
+            // The commitment is not part of the proof: it is sent once, in the digest.
+            let proof_size = sumcheck_1_size + sumcheck_2_size + m_crt_mle_proof_size
+                + field_elt_size; // Add one elt for the claim
+            let digest_size = digest.m_crt_mle_commitment.len();
 
             group.bench_with_input(id, &(t, h), |b, _| {
                 b.iter(|| {
@@ -322,6 +340,7 @@ fn bench_result_decryption(c: &mut Criterion) {
                 })
             });
             println!("Proof size (in bytes): {}", proof_size);
+            println!("Digest size (in bytes): {}", digest_size);
         }
     }
     group.finish();
@@ -335,8 +354,15 @@ fn bench_verifier_computation(c: &mut Criterion) {
 
             let (m, _, _, _sk, c) = setup_benchmark_data(t, h);
 
-            let (m_rq, m_rq_crt, f_powers_p, fpr_powers_p, mut prover_transcript) =
-                Prover::<D, F2>::preprocess(&m);
+            let (
+                m_rq,
+                m_rq_crt,
+                f_powers_p,
+                fpr_powers_p,
+                digest,
+                m_crt_mle_commitment,
+                mut prover_transcript,
+            ) = Prover::<D, F2>::preprocess(&m, true);
 
             let proof = Prover::<D, F2>::prove(
                 &m_rq,
@@ -345,7 +371,7 @@ fn bench_verifier_computation(c: &mut Criterion) {
                 &fpr_powers_p,
                 &mut prover_transcript,
                 c.clone(),
-                true,
+                m_crt_mle_commitment.as_ref(),
             );
 
             // let field_elt_size = F2::field_size_in_bits() / 8;
@@ -355,15 +381,16 @@ fn bench_verifier_computation(c: &mut Criterion) {
             // let proof_size = sumcheck_1_size + sumcheck_2_size;
             // TODO: add whir proof size once implemented
 
-            let (m_rq, f_powers, fpr_powers, verifier_transcript) =
-                Verifier::<D, F2>::preprocess(&m);
+            // The verifier only holds the digest of the database.
+            let (f_powers, fpr_powers, verifier_transcript) =
+                Verifier::<D, F2>::preprocess(&digest);
 
             group.bench_with_input(id, &(t, h), |b, _| {
                 b.iter_batched(
                     || (c.clone(), verifier_transcript.clone()),
                     |(c_clone, mut verifier_transcript_clone)| {
                         Verifier::<D, F2>::verify(
-                            &m_rq,
+                            &digest,
                             &f_powers,
                             &fpr_powers,
                             &mut verifier_transcript_clone,
@@ -498,6 +525,7 @@ criterion_group!(
     targets =
         bench_plaintext_matvec,
         bench_vector_encryption,
+        bench_offline_computation,
         bench_prover_computation,
         bench_prover_computation_without_pcs,
         bench_result_decryption,
