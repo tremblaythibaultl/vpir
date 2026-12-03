@@ -45,14 +45,6 @@ pub struct WhirProof<F> {
     pub proof: Vec<u8>,
 }
 
-/// Evaluation proof for several points of a single committed polynomial.
-/// `claims[i]` is the claimed evaluation at the `i`-th point.
-#[derive(Clone)]
-pub struct WhirMultiProof<F> {
-    pub claims: Vec<F>,
-    pub proof: Vec<u8>,
-}
-
 /// Commitment to a polynomial, together with the prover-side data required to open it.
 /// It is computed once and reused for every evaluation proof.
 pub struct WhirCommitment<F, MerkleConfig = Blake3MerkleTreeParams<F>>
@@ -190,50 +182,12 @@ where
         point: &[F],
     ) -> WhirProof<F> {
         // `whir` consumes the witness, hence the copy.
-        Self::single(self.open_witness(
-            commitment.root.clone(),
-            &commitment.ood_answers,
-            commitment.witness.clone(),
-            &[point],
-        ))
-    }
-
-    /// Proves the evaluations at all of `points` of the polynomial committed to in `commitment`
-    /// with a single evaluation proof.
-    pub fn open_many(
-        &self,
-        commitment: &WhirCommitment<F, MerkleConfig>,
-        points: &[&[F]],
-    ) -> WhirMultiProof<F> {
         self.open_witness(
             commitment.root.clone(),
             &commitment.ood_answers,
             commitment.witness.clone(),
-            points,
+            point,
         )
-    }
-
-    /// Same as [`Self::open_many`], except that the commitment is consumed.
-    /// This avoids copying the prover-side data of a commitment that is opened only once.
-    pub fn open_many_owned(
-        &self,
-        commitment: WhirCommitment<F, MerkleConfig>,
-        points: &[&[F]],
-    ) -> WhirMultiProof<F> {
-        let WhirCommitment {
-            root,
-            ood_answers,
-            witness,
-            ..
-        } = commitment;
-        self.open_witness(root, &ood_answers, witness, points)
-    }
-
-    fn single(proof: WhirMultiProof<F>) -> WhirProof<F> {
-        WhirProof {
-            claim: proof.claims[0],
-            proof: proof.proof,
-        }
     }
 
     // Commits to `poly` and proves that it evaluates to a particular value at `point`.
@@ -248,7 +202,7 @@ where
             ood_answers,
             witness,
         } = self.commit(poly);
-        let proof = Self::single(self.open_witness(root, &ood_answers, witness, &[point]));
+        let proof = self.open_witness(root, &ood_answers, witness, point);
         (bytes, proof)
     }
 
@@ -257,9 +211,8 @@ where
         root: MerkleConfig::InnerDigest,
         ood_answers: &[F],
         witness: Witness<F, MerkleConfig>,
-        points: &[&[F]],
-    ) -> WhirMultiProof<F> {
-        assert!(!points.is_empty());
+        point: &[F],
+    ) -> WhirProof<F> {
         // Replay the commitment phase so that the transcript is in the state it was in
         // right after the (offline) commitment.
         let mut prover_state = self.domainsep.to_prover_state();
@@ -273,31 +226,22 @@ where
         }
         let commitment_size = prover_state.narg_string().len();
 
-        let claims = points
-            .iter()
-            .map(|point| {
-                witness
-                    .batched_poly()
-                    .evaluate(&MultilinearPoint(point.to_vec()))
-            })
-            .collect::<Vec<F>>();
-        prover_state
-            .public_bytes(&Self::statement_digest(points, &claims))
-            .unwrap();
-
         let mut statement: Statement<F> = Statement::<F>::new(self.num_variables);
-        for (point, claim) in points.iter().zip(claims.iter()) {
-            let weights = Weights::evaluation(MultilinearPoint(point.to_vec()));
-            statement.add_constraint(weights, *claim);
-        }
+        let point = MultilinearPoint(point.to_vec());
+        let claim = witness.batched_poly().evaluate(&point);
+        prover_state
+            .public_bytes(&Self::statement_digest(&point.0, &claim))
+            .unwrap();
+        let weights = Weights::evaluation(point);
+        statement.add_constraint(weights, claim);
         let prover = Prover::new(self.params.clone());
 
         prover.prove(&mut prover_state, statement, witness).unwrap();
 
-        WhirMultiProof {
+        WhirProof {
             // the commitment is already known to the verifier
             proof: prover_state.narg_string()[commitment_size..].to_vec(),
-            claims,
+            claim,
         }
     }
 
@@ -310,61 +254,30 @@ where
         proof: &WhirProof<F>,
         point: &[F],
     ) -> anyhow::Result<()> {
-        self.verify_claims(commitment, &proof.proof, &[point], &[proof.claim])
-    }
-
-    /// Checks that `proof` is a valid opening *of `commitment`* at all of `points`.
-    pub fn verify_many(
-        &self,
-        commitment: &[u8],
-        proof: &WhirMultiProof<F>,
-        points: &[&[F]],
-    ) -> anyhow::Result<()> {
-        self.verify_claims(commitment, &proof.proof, points, &proof.claims)
-    }
-
-    fn verify_claims(
-        &self,
-        commitment: &[u8],
-        proof: &[u8],
-        points: &[&[F]],
-        claims: &[F],
-    ) -> anyhow::Result<()> {
         anyhow::ensure!(
             commitment.len() == self.commitment_size(),
             "malformed commitment"
         );
-        anyhow::ensure!(
-            !points.is_empty() && points.len() == claims.len(),
-            "malformed statement"
-        );
-        anyhow::ensure!(
-            points.iter().all(|point| point.len() == self.num_variables),
-            "malformed evaluation point"
-        );
         // The Merkle root and out-of-domain answers are read from `commitment` and never from the proof.
-        let narg_string = [commitment, proof].concat();
+        let narg_string = [commitment, &proof.proof].concat();
 
         let commitment_reader = CommitmentReader::new(&self.params);
         let verifier = Verifier::new(&self.params);
         let mut verifier_state = self.domainsep.to_verifier_state(&narg_string);
         let parsed_commitment = commitment_reader.parse_commitment(&mut verifier_state)?;
-        verifier_state.public_bytes(&Self::statement_digest(points, claims))?;
+        verifier_state.public_bytes(&Self::statement_digest(point, &proof.claim))?;
         let mut statement: Statement<F> = Statement::<F>::new(self.num_variables);
-        for (point, claim) in points.iter().zip(claims.iter()) {
-            let weights = Weights::evaluation(MultilinearPoint(point.to_vec()));
-            statement.add_constraint(weights, *claim);
-        }
+        let point = MultilinearPoint(point.to_vec());
+        let weights = Weights::evaluation(point);
+        statement.add_constraint(weights, proof.claim);
         verifier.verify(&mut verifier_state, &parsed_commitment, &statement)?;
         Ok(())
     }
 
-    fn statement_digest(points: &[&[F]], claims: &[F]) -> [u8; 32] {
+    fn statement_digest(point: &[F], claim: &F) -> [u8; 32] {
         let mut bytes = vec![];
-        for (point, claim) in points.iter().zip(claims.iter()) {
-            point.serialize_uncompressed(&mut bytes).unwrap();
-            claim.serialize_uncompressed(&mut bytes).unwrap();
-        }
+        point.serialize_uncompressed(&mut bytes).unwrap();
+        claim.serialize_uncompressed(&mut bytes).unwrap();
         blake3::hash(&bytes).into()
     }
 }

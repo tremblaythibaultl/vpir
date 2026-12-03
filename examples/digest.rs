@@ -12,13 +12,10 @@ use matvecmul::{
     },
     protocol::{
         logup::{self, Numerators},
-        pcs::whir::Whir,
         prover::Prover,
-        sumcheck::multilinear::MultilinearPolynomial,
         transcript::Blake3Transcript,
         verifier::Verifier,
     },
-    rand::get_rng,
 };
 use rayon::prelude::*;
 
@@ -52,18 +49,17 @@ fn run<const D: usize>(log_m: usize, log_n: usize, log_p: usize, reps: usize) {
     let m = Matrix::from_vec(data, width);
 
     let start = Instant::now();
-    let (_, _, _, _, digest, commitment, _) = Prover::<D, F2>::preprocess(&m, true);
+    let (_, m_rq_crt, _, _, digest, commitment, _) = Prover::<D, F2>::preprocess(&m, true);
     let commitment = commitment.unwrap();
     println!("preprocess_s={:.3}", start.elapsed().as_secs_f64());
 
-    for rep in 0..reps {
-        // Breakdown of the two dominant components of the proof, measured in isolation.
-        let start = Instant::now();
-        let whir = Whir::<F2>::new(num_vars, &mut get_rng());
-        let a_commitment = whir.commit(&MultilinearPolynomial::new(m.data.clone(), num_vars));
-        let commit_s = start.elapsed().as_secs_f64();
-        drop(a_commitment);
+    let client = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
 
+    for rep in 0..reps {
+        // the range check, measured in isolation
         let start = Instant::now();
         let beta = F2::from(0xDEADBEEFu64).square() + F2::from(p as u64);
         let denominators = m
@@ -80,18 +76,18 @@ fn run<const D: usize>(log_m: usize, log_n: usize, log_p: usize, reps: usize) {
         drop(range_proof);
 
         let start = Instant::now();
-        let proof = Prover::<D, F2>::prove_digest(&m, &digest, &commitment, p);
+        let proof = Prover::<D, F2>::prove_digest(&m, &m_rq_crt, &digest, &commitment, p);
         let prove_s = start.elapsed().as_secs_f64();
 
+        // the client is restricted to a single thread
         let start = Instant::now();
-        let res = Verifier::<D, F2>::verify_digest(&digest, p, &proof);
+        let res = client.install(|| Verifier::<D, F2>::verify_digest(&digest, p, &proof));
         let verify_s = start.elapsed().as_secs_f64();
         assert_eq!(res, Ok(()));
 
         println!(
-            "rep={} commit_db_s={:.3} range_db_s={:.3} prove_digest_s={:.3} verify_digest_s={:.4} proof_bytes={}",
+            "rep={} range_db_s={:.3} prove_digest_s={:.3} verify_digest_s={:.4} proof_bytes={}",
             rep,
-            commit_s,
             range_db_s,
             prove_s,
             verify_s,

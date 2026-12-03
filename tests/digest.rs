@@ -1,6 +1,6 @@
 // Checks the digest well-formedness proof: the digest must commit to the NTT representation
 // of a database whose entries all lie in [0, p).
-use ark_ff::{AdditiveGroup, Field};
+use ark_ff::Field;
 use matvecmul::{
     arith::{
         field::{Field64, Field64_2},
@@ -9,10 +9,13 @@ use matvecmul::{
     protocol::{
         Digest,
         digest::{Deviation, DigestError, DigestProof, MAX_LOG_P_IN_THE_CLEAR, Multiplicities},
-        pcs::whir::WhirCommitment,
+        pcs::whir::{Whir, WhirCommitment},
         prover::Prover,
+        sumcheck::multilinear::MultilinearPolynomial,
+        utils::tensor,
         verifier::Verifier,
     },
+    rand::get_rng,
 };
 
 const D: usize = 1 << 10;
@@ -35,20 +38,19 @@ fn database(a: usize, b: usize, p: usize) -> Matrix<F> {
 }
 
 /// Offline phase of the server, without the digest proof.
-fn commit(m: &Matrix<F>) -> (Digest, WhirCommitment<F2>) {
-    let (_, _, _, _, digest, commitment, _) = Prover::<D, F2>::preprocess(m, true);
-    (digest, commitment.unwrap())
+fn commit(m: &Matrix<F>) -> (Matrix<F>, Digest, WhirCommitment<F2>) {
+    let (_, m_rq_crt, _, _, digest, commitment, _) = Prover::<D, F2>::preprocess(m, true);
+    (m_rq_crt, digest, commitment.unwrap())
 }
 
 fn prove(m: &Matrix<F>, p: usize) -> (Digest, DigestProof<F2>) {
-    let (digest, commitment) = commit(m);
-    let proof = Prover::<D, F2>::prove_digest(m, &digest, &commitment, p);
-    (digest, proof)
+    prove_with(m, p, &Deviation::default())
 }
 
 fn prove_with(m: &Matrix<F>, p: usize, deviation: &Deviation<F2>) -> (Digest, DigestProof<F2>) {
-    let (digest, commitment) = commit(m);
-    let proof = Prover::<D, F2>::prove_digest_with(m, &digest, &commitment, p, deviation);
+    let (m_rq_crt, digest, commitment) = commit(m);
+    let proof =
+        Prover::<D, F2>::prove_digest_with(m, &m_rq_crt, &digest, &commitment, p, deviation);
     (digest, proof)
 }
 
@@ -135,9 +137,9 @@ fn out_of_range_entry_is_rejected() {
     );
 }
 
-// The provers below commit to a database with an out-of-range entry and deviate from the
-// protocol in a self-consistent way: every sum-check they run is valid. Each of them is
-// stopped by a single check of the verifier.
+// The digests of the provers below encode a database with an out-of-range entry. They deviate
+// from the protocol in a self-consistent way: every sum-check they run is valid. Each of them
+// is stopped by a single check of the verifier.
 
 /// A database with a single out-of-range entry, along with the same database where this
 /// entry is replaced by `replacement`.
@@ -171,21 +173,53 @@ fn range_check_on_another_database_is_rejected() {
     for p in [P, P_COMMITTED] {
         for bad_entry in [F::from(p as u64 + 3), -F::ONE] {
             let (m, fixed) = bad_database(p, bad_entry, 6);
-            // The whole range check is run on a valid database. The NTT consistency check
-            // is run on the committed one and passes.
+            // The whole range check is run on a valid database. The evaluation of the
+            // database is then honestly computed from its NTT representation.
             let deviation = Deviation {
                 multiplicities_from: Some(&fixed.data),
                 range_check_on: Some(&fixed.data),
                 ..Default::default()
             };
             let (digest, proof) = prove_with(&m, p, &deviation);
-            // the denominators are not those of the committed database
+            // the range check does not end on this evaluation
             assert_eq!(
                 verify(&digest, p, &proof),
-                Err(DigestError::RangeCheckLeaves)
+                Err(DigestError::DatabaseEvaluation)
             );
         }
     }
+}
+
+#[test]
+fn proof_for_another_database_is_rejected() {
+    for p in [P, P_COMMITTED] {
+        for bad_entry in [F::from(p as u64 + 3), -F::ONE] {
+            let (m, fixed) = bad_database(p, bad_entry, 6);
+            // The whole proof is computed for a valid database, which differs from the one
+            // encoded by the digest in a single entry. Only the evaluation proof opens the
+            // commitment of the digest.
+            let (fixed_rq_crt, _, _) = commit(&fixed);
+            let deviation = Deviation {
+                multiplicities_from: Some(&fixed.data),
+                range_check_on: Some(&fixed.data),
+                evaluation_from: Some(&fixed_rq_crt.data),
+                ..Default::default()
+            };
+            let (digest, proof) = prove_with(&m, p, &deviation);
+            // the sum-check does not end on an evaluation of the committed polynomial
+            assert_eq!(
+                verify(&digest, p, &proof),
+                Err(DigestError::DatabaseEvaluation)
+            );
+        }
+    }
+
+    // a valid proof for the digest of another database
+    let (digest, proof) = prove(&database(1, 0, P), P);
+    let (digest_other, proof_other) = prove(&database(7, 3, P), P);
+    assert_eq!(verify(&digest, P, &proof), Ok(()));
+    assert_eq!(verify(&digest_other, P, &proof_other), Ok(()));
+    assert!(verify(&digest_other, P, &proof).is_err());
 }
 
 #[test]
@@ -361,92 +395,84 @@ fn unsupported_digest_dimensions_are_rejected() {
 }
 
 #[test]
-fn ntt_representation_of_another_database_is_rejected() {
+fn digest_chosen_after_the_challenges_is_rejected() {
+    use std::cell::RefCell;
+
     let m = database(1, 0, P);
+    let (m_rq_crt, digest, commitment) = commit(&m);
+    let num_vars = m.data.len().ilog2() as usize;
 
-    for m_other in [database(7, 3, P), {
-        // differs from `m` in a single entry, which remains in range
-        let mut m_close = database(1, 0, P);
-        m_close.data[777] += F::ONE;
-        assert!(m_close.data[777] != F::ZERO);
-        m_close
-    }] {
-        // The digest commits to the NTT representation of `m_other`, while the server
-        // commits to `m` and runs the whole proof on it.
-        let (digest_other, commitment_other) = commit(&m_other);
-        let proof = Prover::<D, F2>::prove_digest(&m, &digest_other, &commitment_other, P);
-        // the claim of the sum-check is not the evaluation of the polynomial in the digest
-        assert_eq!(
-            verify(&digest_other, P, &proof),
-            Err(DigestError::NttConsistency)
-        );
+    // The server runs the proof for a valid database. Once the evaluation point is known, it
+    // commits to another polynomial which takes the same value at that point: it adds
+    // (x, y, 1) to the first three entries of the NTT representation, where
+    //     x * eq(point, 0) + y * eq(point, 1) + eq(point, 2) = 0
+    // over the base field, i.e. coordinate by coordinate. The database this polynomial
+    // encodes has entries outside of [0, P).
+    let chosen_commitment = RefCell::new(vec![]);
+    let choose = |point: &[F2]| {
+        let eq = tensor(point);
+        let coordinates = |e: F2| e.to_base_prime_field_elements().collect::<Vec<F>>();
+        let (u, v, t) = (coordinates(eq[0]), coordinates(eq[1]), coordinates(-eq[2]));
+        let det_inverse = (u[0] * v[1] - u[1] * v[0]).inverse().unwrap();
+        let mut data = m_rq_crt.data.clone();
+        data[0] += (t[0] * v[1] - t[1] * v[0]) * det_inverse;
+        data[1] += (u[0] * t[1] - u[1] * t[0]) * det_inverse;
+        data[2] += F::ONE;
 
-        // Same, except that the sum-check for the NTT consistency is run on `m_other`.
-        // Its claim is then the evaluation of the polynomial in the digest, and the range
-        // check on `m` is valid.
-        let deviation = Deviation {
-            ntt_check_on: Some(&m_other.data),
-            ..Default::default()
-        };
-        let proof =
-            Prover::<D, F2>::prove_digest_with(&m, &digest_other, &commitment_other, P, &deviation);
-        // the sum-check does not end on an evaluation of the committed database
-        assert_eq!(
-            verify(&digest_other, P, &proof),
-            Err(DigestError::NttConsistency)
-        );
-    }
+        let commitment = Whir::<F2>::new(num_vars, &mut get_rng())
+            .commit(&MultilinearPolynomial::new(data, num_vars));
+        chosen_commitment.replace(commitment.as_bytes().to_vec());
+        commitment
+    };
+    let deviation = Deviation {
+        opening_from: Some(&choose),
+        ..Default::default()
+    };
+    let proof =
+        Prover::<D, F2>::prove_digest_with(&m, &m_rq_crt, &digest, &commitment, P, &deviation);
+    let chosen_digest = Digest {
+        m_crt_mle_commitment: chosen_commitment.into_inner(),
+        ..digest.clone()
+    };
+
+    // The attack is correctly set up: the chosen polynomial is not the honest one, yet it
+    // evaluates to the same value at the evaluation point. A verifier whose challenges did
+    // not depend on the digest would accept this proof for the chosen digest.
+    let honest_proof = Prover::<D, F2>::prove_digest(&m, &m_rq_crt, &digest, &commitment, P);
+    assert_ne!(chosen_digest, digest);
+    assert_eq!(
+        proof.m_crt_mle_proof.claim,
+        honest_proof.m_crt_mle_proof.claim
+    );
+
+    // the verifier derives its challenges from the digest it is given
+    assert_eq!(
+        verify(&chosen_digest, P, &proof),
+        Err(DigestError::RangeCheck)
+    );
 }
 
 #[test]
-fn proof_is_bound_to_the_digest() {
+fn evaluation_proof_is_bound_to_the_digest() {
     let (digest, proof) = prove(&database(1, 0, P), P);
-    let (digest_other, proof_other) = prove(&database(7, 3, P), P);
+    let (_, proof_other) = prove(&database(7, 3, P), P);
 
-    assert!(verify(&digest_other, P, &proof).is_err());
-
-    // mixing the commitments or the evaluation proofs of two valid proofs
-    let mut mixed = proof.clone();
-    mixed.a_mle_commitment = proof_other.a_mle_commitment.clone();
-    assert!(verify(&digest, P, &mixed).is_err());
-
-    let mut mixed = proof.clone();
-    mixed.a_mle_proof = proof_other.a_mle_proof.clone();
-    assert!(verify(&digest, P, &mixed).is_err());
-
+    // the evaluation proof of another valid proof
     let mut mixed = proof.clone();
     mixed.m_crt_mle_proof = proof_other.m_crt_mle_proof.clone();
     assert!(verify(&digest, P, &mixed).is_err());
 
-    // wrong claimed evaluations of the database
-    let mut tampered = proof.clone();
-    tampered.a_mle_proof.claims[0] += F2::ONE;
-    assert_eq!(
-        verify(&digest, P, &tampered),
-        Err(DigestError::RangeCheckLeaves)
-    );
-    let mut tampered = proof.clone();
-    tampered.a_mle_proof.claims[1] += F2::ONE;
-    assert_eq!(
-        verify(&digest, P, &tampered),
-        Err(DigestError::NttConsistency)
-    );
+    // wrong claimed evaluation
     let mut tampered = proof.clone();
     tampered.m_crt_mle_proof.claim += F2::ONE;
     assert_eq!(
         verify(&digest, P, &tampered),
-        Err(DigestError::NttConsistency)
+        Err(DigestError::DatabaseEvaluation)
     );
 
-    // Corrupted evaluation proofs. The first bytes of a proof are field elements. We leave
+    // Corrupted evaluation proof. The first bytes of a proof are field elements. We leave
     // the end of the proof alone: it holds length-prefixed hints, and the `whir` verifier
     // aborts on a corrupted length instead of returning an error.
-    let mut tampered = proof.clone();
-    tampered.a_mle_proof.proof[0] ^= 1;
-    assert_eq!(
-        verify(&digest, P, &tampered),
-        Err(DigestError::DatabaseOpening)
-    );
     let mut tampered = proof.clone();
     tampered.m_crt_mle_proof.proof[0] ^= 1;
     assert_eq!(verify(&digest, P, &tampered), Err(DigestError::NttOpening));
