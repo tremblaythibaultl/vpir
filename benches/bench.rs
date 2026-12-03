@@ -214,6 +214,65 @@ fn bench_offline_computation(c: &mut Criterion) {
     group.finish();
 }
 
+// Digest well-formedness proof: commitment to the database, range check of its entries,
+// consistency with the NTT representation committed to in the digest, and evaluation proofs.
+// Like the rest of the offline phase, this is run once per database.
+fn bench_digest_proof(c: &mut Criterion) {
+    let mut group = c.benchmark_group("digest_proof");
+    for &t in N.iter() {
+        for &h in M.iter() {
+            let id = BenchmarkId::new("digest_proof", format!("T{}_H{}", t, h));
+
+            let (m, _, _, _, _) = setup_benchmark_data(t, h);
+            let (_, _, _, _, digest, commitment, _) = Prover::<D, F2>::preprocess(&m, true);
+            let commitment = commitment.unwrap();
+
+            group.bench_with_input(id, &(t, h), |b, _| {
+                b.iter(|| Prover::<D, F2>::prove_digest(&m, &digest, &commitment, P));
+            });
+        }
+    }
+    group.finish();
+}
+
+// One-time verification of the digest by a client, before it issues any query.
+fn bench_digest_verification(c: &mut Criterion) {
+    // the client is restricted to a single thread, whatever the number of threads of the server
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+
+    let mut group = c.benchmark_group("digest_verification");
+    for &t in N.iter() {
+        for &h in M.iter() {
+            let id = BenchmarkId::new("digest_verification", format!("T{}_H{}", t, h));
+
+            let (m, _, _, _, _) = setup_benchmark_data(t, h);
+            let (_, _, _, _, digest, commitment, _) = Prover::<D, F2>::preprocess(&m, true);
+            let proof =
+                Prover::<D, F2>::prove_digest(&m, &digest, commitment.as_ref().unwrap(), P);
+            println!(
+                "digest proof size for T{}_H{}: {} bytes",
+                t,
+                h,
+                proof.size_in_bytes()
+            );
+            // the database and the commitments are not needed by the client
+            drop((m, commitment));
+
+            group.bench_with_input(id, &(t, h), |b, _| {
+                b.iter(|| {
+                    pool.install(|| {
+                        Verifier::<D, F2>::verify_digest(&digest, P, &proof).unwrap();
+                    })
+                });
+            });
+        }
+    }
+    group.finish();
+}
+
 fn bench_prover_computation(c: &mut Criterion) {
     let mut group = c.benchmark_group("prover_computation");
     for &t in N.iter() {
@@ -526,6 +585,8 @@ criterion_group!(
         bench_plaintext_matvec,
         bench_vector_encryption,
         bench_offline_computation,
+        bench_digest_proof,
+        bench_digest_verification,
         bench_prover_computation,
         bench_prover_computation_without_pcs,
         bench_result_decryption,

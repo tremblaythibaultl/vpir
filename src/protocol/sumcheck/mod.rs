@@ -16,6 +16,32 @@ pub struct SumCheckProof<F: Field> {
 }
 
 impl<F: Field> SumCheckProof<F> {
+    /// Assembles a proof from the claimed sum and the round polynomials.
+    /// This is meant for provers specialized to a particular summand.
+    pub fn new(claim: F, polys: Vec<UnivariatePolynomial<F>>) -> Self {
+        Self { claim, polys }
+    }
+
+    /// The claimed sum.
+    pub fn claim(&self) -> F {
+        self.claim
+    }
+
+    /// The round polynomials, for tests which tamper with a proof.
+    #[cfg(test)]
+    pub(crate) fn polys_mut(&mut self) -> &mut Vec<UnivariatePolynomial<F>> {
+        &mut self.polys
+    }
+
+    /// Checks that the proof has the shape expected by [`Self::verify`], which panics otherwise.
+    pub fn is_well_formed(&self, num_vars: usize, max_degree: usize) -> bool {
+        self.polys.len() == num_vars
+            && self
+                .polys
+                .iter()
+                .all(|poly| !poly.coeffs().is_empty() && poly.coeffs().len() <= max_degree + 1)
+    }
+
     pub fn verify(
         &self,
         num_vars: usize,

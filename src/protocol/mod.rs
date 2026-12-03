@@ -4,6 +4,8 @@ use crate::protocol::{
     pcs::whir::WhirProof, sumcheck::SumCheckProof, transcript::Blake3Transcript,
 };
 
+pub mod digest;
+pub mod logup;
 pub mod pcs;
 pub mod prover;
 pub mod sumcheck;
