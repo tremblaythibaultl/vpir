@@ -17,7 +17,7 @@ use matvecmul::{
         verifier::Verifier,
     },
     rand::get_rng,
-    rlwe::{LWE, RLWE, encrypt, lwe_decrypt},
+    rlwe::{LWE, RLWE, SIGMA_STANDALONE, encrypt, lwe_decrypt},
 };
 use rayon::{
     iter::{IntoParallelRefIterator, ParallelIterator},
@@ -86,7 +86,7 @@ fn setup_benchmark_data(
 
     let x = v
         .chunks(D)
-        .map(|subvec| encrypt::<D, P, F>(&sk, &subvec))
+        .map(|subvec| encrypt::<D, P, F>(&sk, &subvec, SIGMA_STANDALONE))
         .collect::<Vec<_>>();
 
     (m, m_v, v, sk, x)
@@ -185,7 +185,7 @@ fn bench_vector_encryption(c: &mut Criterion) {
                     },
                     |(v, sk)| {
                         v.chunks(D)
-                            .map(|subvec| encrypt::<D, P, F>(&sk, &subvec))
+                            .map(|subvec| encrypt::<D, P, F>(&sk, &subvec, SIGMA_STANDALONE))
                             .collect::<Vec<_>>()
                     },
                     BatchSize::SmallInput,

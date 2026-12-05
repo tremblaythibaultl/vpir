@@ -12,7 +12,7 @@ mod test {
             linalg::Matrix,
         },
         protocol::{prover::Prover, verifier::Verifier},
-        rlwe::{LWE, encrypt, lwe_decrypt},
+        rlwe::{LWE, SIGMA_STANDALONE, encrypt, lwe_decrypt},
     };
 
     #[test]
@@ -52,7 +52,7 @@ mod test {
         // encrypt the vector
         let c = v
             .chunks(D)
-            .map(|subvec| encrypt::<D, P, F>(&sk, &subvec))
+            .map(|subvec| encrypt::<D, P, F>(&sk, &subvec, SIGMA_STANDALONE))
             .collect::<Vec<_>>();
 
         // ask the prover to compute the encrypted matrix-vector multiplication and return the result

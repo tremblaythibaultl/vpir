@@ -6,7 +6,14 @@ use rand_distr::{Distribution, Normal};
 
 // RLWE rank
 pub const K: usize = 1;
-const SIGMA: f64 = 8589934592.0; // 2^33
+
+/// Standard deviation of the RLWE error in the standalone evaluation setting
+/// (d = 1024, p = 16).
+pub const SIGMA_STANDALONE: f64 = 8589934592.0; // 2^33
+
+/// Standard deviation of the RLWE error in the setting of the comparison with prior work
+/// (d = 2048, p = 2^24).
+pub const SIGMA_COMPARISON: f64 = 6.4;
 
 #[derive(Debug, Clone)]
 pub struct RLWE<R> {
@@ -20,11 +27,29 @@ pub struct LWE<F> {
     pub body: F,
 }
 
-// Performs encryption
+// Performs encryption with a fresh uniformly random mask and an error of standard deviation `sigma`
 pub fn encrypt<const D: usize, const P: usize, F: PrimeField>(
     sk: &Vec<CyclotomicRing<D, F>>,
     msg: &[u64],
+    sigma: f64,
 ) -> RLWE<CyclotomicRing<D, F>> {
+    // sample random mask
+    let a: Vec<CyclotomicRing<D, F>> = (0..K).map(|_| CyclotomicRing::get_random()).collect();
+
+    let body = encrypt_with_mask::<D, P, F>(sk, &a, msg, sigma);
+
+    RLWE { mask: a, body }
+}
+
+/// Computes the body of the encryption of `msg` under the given `mask`.
+/// In the preprocessing setting the masks are public and fixed in the offline phase, and
+/// the query consists of the bodies only. A mask must not be used twice with the same key.
+pub fn encrypt_with_mask<const D: usize, const P: usize, F: PrimeField>(
+    sk: &Vec<CyclotomicRing<D, F>>,
+    mask: &[CyclotomicRing<D, F>],
+    msg: &[u64],
+    sigma: f64,
+) -> CyclotomicRing<D, F> {
     // ensure message is in message space
     for m in msg {
         assert!(
@@ -43,16 +68,13 @@ pub fn encrypt<const D: usize, const P: usize, F: PrimeField>(
         D
     );
 
-    // sample random mask
-    let a: Vec<CyclotomicRing<D, F>> = (0..K).map(|_| CyclotomicRing::get_random()).collect();
-
     // compute body
-    let b: CyclotomicRing<D, F> = a.iter().zip(sk).map(|(ai, si)| ai.mul(&si)).sum();
+    let b: CyclotomicRing<D, F> = mask.iter().zip(sk).map(|(ai, si)| ai.mul(&si)).sum();
 
     let delta: u64 = F::MODULUS.as_ref()[0] / P as u64;
 
     // sample error
-    let normal = Normal::new(0.0, SIGMA).unwrap();
+    let normal = Normal::new(0.0, sigma).unwrap();
 
     let mut rng = get_rng();
 
@@ -60,14 +82,17 @@ pub fn encrypt<const D: usize, const P: usize, F: PrimeField>(
     for i in 0..D {
         let e = normal.sample(&mut rng).round() as i64;
 
-        let mu = (delta as u128 * msg[i] as u128) as u64;
-        mu_coeffs.push(F::from(mu.wrapping_add_signed(e)));
+        // the error is reduced modulo q, not modulo 2^64
+        let e = if e >= 0 {
+            F::from(e as u64)
+        } else {
+            -F::from(e.unsigned_abs())
+        };
+
+        mu_coeffs.push(F::from(delta * msg[i]) + e);
     }
 
-    RLWE {
-        mask: a,
-        body: b.add(&CyclotomicRing::from_coeffs(&mu_coeffs)),
-    }
+    b.add(&CyclotomicRing::from_coeffs(&mu_coeffs))
 }
 
 pub fn rlwe_decrypt<const D: usize, const P: usize, F: PrimeField>(
@@ -142,6 +167,32 @@ impl<const D: usize, F: PrimeField> RLWE<CyclotomicRing<D, F>> {
     }
 }
 
+/// Decrypts one entry of an answer: `a_prime` holds the `D` mask coefficients output by the
+/// server for one row of the database and `b_prime` the corresponding sample-extracted body.
+pub fn decrypt_answer<const D: usize, const P: usize, F: PrimeField>(
+    sk: &CyclotomicRing<D, F>,
+    a_prime: &[F],
+    b_prime: F,
+) -> F {
+    assert_eq!(a_prime.len(), D);
+
+    // sample extraction of the constant coefficient
+    let mut mask = Vec::<F>::with_capacity(D);
+    mask.push(a_prime[0]);
+    a_prime
+        .iter()
+        .skip(1)
+        .rev()
+        .for_each(|a_i| mask.push(-*a_i));
+
+    let lwe = LWE {
+        mask,
+        body: b_prime,
+    };
+
+    lwe_decrypt::<D, P, F>(&sk.coeffs, &lwe)
+}
+
 pub fn lwe_decrypt<const D: usize, const P: usize, F: PrimeField>(sk: &Vec<F>, c: &LWE<F>) -> F {
     let b = c.mask.iter().zip(sk).map(|(ai, si)| ai.mul(si)).sum::<F>();
 
@@ -164,6 +215,11 @@ pub fn lwe_decrypt<const D: usize, const P: usize, F: PrimeField>(sk: &Vec<F>, c
 }
 
 impl<R: Ring> RLWE<R> {
+    pub fn new(mask: Vec<R>, body: R) -> Self {
+        assert_eq!(mask.len(), K);
+        RLWE { mask, body }
+    }
+
     pub fn zero() -> Self {
         RLWE {
             mask: vec![R::zero(); K],
@@ -217,7 +273,7 @@ impl<R: Ring> RLWE<R> {
 mod test {
     use crate::arith::{cyclotomic_ring::CyclotomicRing, field::Field64};
 
-    use super::{encrypt, lwe_decrypt, rlwe_decrypt};
+    use super::{SIGMA_STANDALONE, encrypt, lwe_decrypt, rlwe_decrypt};
 
     #[test]
     fn test_enc_dec() {
@@ -228,7 +284,7 @@ mod test {
 
         let sk = vec![CyclotomicRing::<D, Field64>::get_random_bin()];
 
-        let c = encrypt::<D, P, Field64>(&sk, &msg_enc);
+        let c = encrypt::<D, P, Field64>(&sk, &msg_enc, SIGMA_STANDALONE);
 
         let msg_dec = rlwe_decrypt::<D, P, Field64>(&sk, &c);
 
@@ -247,7 +303,7 @@ mod test {
 
         let sk = vec![CyclotomicRing::<D, Field64>::get_random_bin()];
 
-        let c = encrypt::<D, P, Field64>(&sk, &msg_enc);
+        let c = encrypt::<D, P, Field64>(&sk, &msg_enc, SIGMA_STANDALONE);
 
         let lwe_sample = c.sample_extract();
 

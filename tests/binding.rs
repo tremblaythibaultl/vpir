@@ -11,7 +11,7 @@ use matvecmul::{
         verifier::Verifier,
     },
     rand::get_rng,
-    rlwe::{RLWE, encrypt},
+    rlwe::{RLWE, SIGMA_STANDALONE, encrypt},
 };
 
 const D: usize = 1 << 10;
@@ -36,7 +36,7 @@ fn query(shift: usize) -> Vec<RLWE<CyclotomicRing<D, F>>> {
         .map(|x| ((x + shift) % P) as u64)
         .collect::<Vec<_>>();
     v.chunks(D)
-        .map(|subvec| encrypt::<D, P, F>(&sk, subvec))
+        .map(|subvec| encrypt::<D, P, F>(&sk, subvec, SIGMA_STANDALONE))
         .collect::<Vec<_>>()
 }
 
